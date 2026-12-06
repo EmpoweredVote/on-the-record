@@ -15,6 +15,7 @@ import json
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
@@ -1253,11 +1254,56 @@ def _trigger_deploy_hook() -> None:
         print(f"    Trigger manually: curl -X POST '{url}'")
 
 
+def _record_review_files_uploaded(db_url: str, meeting_uuid: str, ok: bool) -> None:
+    conn = psycopg2.connect(db_url)
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE meetings.meetings
+                    SET processing_metadata = coalesce(processing_metadata, '{}'::jsonb)
+                        || jsonb_build_object('review_files_uploaded', %s)
+                    WHERE id = %s
+                    """,
+                    (ok, meeting_uuid),
+                )
+    finally:
+        conn.close()
+
+
+def _upload_review_files_for(
+    db_url: str, meeting: Meeting, meeting_uuid: str, meeting_dir: Optional[Path]
+) -> None:
+    """Upload review files after the DB commit; never fails the publish."""
+    from . import config, review_cloud
+
+    directory = meeting_dir or (config.MEETINGS_DIR / meeting.meeting_id)
+    if not Path(directory).is_dir():
+        print(f"  WARNING: no meeting directory for {meeting.meeting_id}; review files not uploaded")
+        return
+    try:
+        uploaded = review_cloud.upload_review_files(Path(directory), meeting_uuid)
+        ok = True
+        print(f"  Uploaded {len(uploaded)} review file(s) for {meeting.meeting_id}")
+    except review_cloud.ReviewUploadError as exc:
+        ok = False
+        print(f"  WARNING: review files NOT uploaded for {meeting.meeting_id}: {exc}")
+    try:
+        _record_review_files_uploaded(db_url, meeting_uuid, ok)
+    except psycopg2.Error as exc:
+        print(f"  WARNING: could not record review_files_uploaded for {meeting.meeting_id}: {exc}")
+
+
 def publish_meeting(
     meeting: Meeting, body_slug: Optional[str] = None, trigger_deploy: bool = True,
     status: str = "published",
+    meeting_dir: Optional[Path] = None,
 ) -> PublishResult:
     """Push one meeting into the meetings.* schema. Idempotent by slug.
+
+    ``meeting_dir`` is where the review files live; it defaults to
+    ``config.MEETINGS_DIR / meeting_id``.
 
     ``trigger_deploy`` is retained for backward compatibility but is now
     ignored. The site reads data live from the API; deploys happen via git push,
@@ -1352,6 +1398,8 @@ def publish_meeting(
         # Expected I/O / bad-data failures only. A NameError or ImportError is a
         # code bug and must surface, not hide behind this best-effort log.
         print(f"  (name-suggestion override log skipped: {type(exc).__name__}: {exc})")
+
+    _upload_review_files_for(db_url, meeting, meeting_uuid, meeting_dir)
 
     return PublishResult(
         meeting_id=meeting.meeting_id,

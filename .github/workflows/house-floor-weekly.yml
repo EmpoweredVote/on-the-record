@@ -37,6 +37,8 @@ jobs:
       PYANNOTE_AI_KEY: ${{ secrets.PYANNOTE_AI_KEY }}
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
     steps:
       - name: Record run start time
         # The review email (last step) reports only drafts this run created.
