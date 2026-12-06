@@ -52,11 +52,27 @@ def test_placeholder_names_map_to_status():
     assert bf.classify_meeting(local, db, "published") == {"S0": "approved"}
 
 
+def test_marked_status_clears_every_link():
+    for name, status in (("Unidentified Speaker", "unidentified"), ("Non-speaker", "non_speaker")):
+        n = bf.normalize_identity(name, "p1", "slug-1", "loc-1", None)
+        assert n == ident(None, status=status)
+    # an explicit status (no placeholder name) also carries no identity
+    assert bf.normalize_identity("Jane", "p1", "s", "l", "non_speaker") == ident(None, status="non_speaker")
+
+
+def test_placeholder_names_match_case_insensitively():
+    assert bf.normalize_identity("  unidentified speaker ", None, None, None, None) == ident(
+        None, status="unidentified")
+    assert bf.normalize_identity("NON-SPEAKER", None, None, None, None) == ident(
+        None, status="non_speaker")
+
+
 class FakeCur:
     def __init__(self, db_status="published", audio_source="/x/a.wav"):
         self.meeting = ("uuid-1", db_status, audio_source)
         self.speakers = [("SPEAKER_00", "Jane Doe", None, None, None)]
         self.inserts = []
+        self.insert_sqls = []
         self.writes = 0
         self.rowcount = 1
         self.raise_on_insert = None
@@ -74,6 +90,7 @@ class FakeCur:
                 raise self.raise_on_insert
             self.writes += 1
             self.inserts.append(params)
+            self.insert_sqls.append(s)
         else:
             raise AssertionError(s)
 
@@ -245,3 +262,14 @@ def test_missing_diarization_skips_seeding(tmp_path):
     summary = bf.backfill(FakeConn(cur), tmp_path, apply=True, upload_files=up.upload_files,
                           upload_audio=up.upload_audio)
     assert cur.writes == 0 and summary["skipped"]
+
+
+def test_seeded_rows_never_learn_voice(tmp_path):
+    _mk_meeting(tmp_path)
+    cur, up = FakeCur(), Uploader()
+    bf.backfill(FakeConn(cur), tmp_path, apply=True, upload_files=up.upload_files,
+                upload_audio=up.upload_audio)
+    (sql,) = cur.insert_sqls
+    cols = sql.split("(", 1)[1].split(")", 1)[0]
+    assert "learn_voice" in [c.strip() for c in cols.split(",")]
+    assert "FALSE" in sql.split("VALUES", 1)[1]

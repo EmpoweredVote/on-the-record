@@ -42,17 +42,24 @@ def _clean(value):
 def normalize_identity(name, politician_id, politician_slug, local_slug, speaker_status) -> dict:
     """Complete identity snapshot; placeholder names become a status with no name.
 
-    local_slug is dropped when an essentials identity is present, mirroring what
-    publishing stores (one identity per speaker).
+    A marked speaker (unidentified or non_speaker) carries no identity at all:
+    name and every link are None. Placeholder names match case-insensitively
+    (the web API's seedOf mirrors this rule). local_slug is dropped when an
+    essentials identity is present, mirroring what publishing stores (one
+    identity per speaker).
     """
     name = _clean(name)
     status = _clean(speaker_status)
-    if name == UNIDENTIFIED_NAME:
-        name, status = None, status or "unidentified"
-    elif name == NON_SPEAKER_NAME:
-        name, status = None, status or "non_speaker"
+    folded = name.casefold() if name else None
+    if folded == UNIDENTIFIED_NAME.casefold():
+        status = status or "unidentified"
+    elif folded == NON_SPEAKER_NAME.casefold():
+        status = status or "non_speaker"
+    if status:
+        return {"display_name": None, "politician_id": None, "politician_slug": None,
+                "local_slug": None, "speaker_status": status}
     pol_id, pol_slug, loc = _clean(politician_id), _clean(politician_slug), _clean(local_slug)
-    if pol_id or pol_slug or status == "unidentified":
+    if pol_id or pol_slug:
         loc = None
     return {
         "display_name": name,
@@ -115,15 +122,21 @@ def _db_speakers(cur, meeting_uuid) -> dict:
 
 
 def _seed(cur, meeting_uuid, label, status, ident) -> bool:
-    """Insert one row; True if it was inserted, False if already present."""
+    """Insert one row; True if it was inserted, False if already present.
+
+    learn_voice is always FALSE: these identities were already enrolled (or not) by
+    the local pipeline, so a first --enroll-approved must not re-learn them all.
+    Web-made proposals keep the column default (true).
+    """
     cur.execute(
         """
         INSERT INTO meetings.speaker_reviews
           (meeting_id, label, status, speaker_status, display_name, politician_id,
            politician_slug, local_slug, proposed_by, proposed_at, approved_by,
-           approved_at, updated_at)
+           approved_at, updated_at, learn_voice)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s,
-                %s, CASE WHEN %s THEN NOW() END, %s, CASE WHEN %s THEN NOW() END, NOW())
+                %s, CASE WHEN %s THEN NOW() END, %s, CASE WHEN %s THEN NOW() END, NOW(),
+                FALSE)
         ON CONFLICT (meeting_id, label) DO NOTHING
         """,
         (
