@@ -83,7 +83,7 @@ export type ApproveResult =
 
 export interface PoliticianHit {
   politicianId: string;
-  politicianSlug: string;
+  politicianSlug: string | null;
   name: string;
   office: string;
 }

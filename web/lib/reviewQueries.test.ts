@@ -5,7 +5,7 @@ vi.mock("./adminAuth", () => ({ authedFetch: (...a: unknown[]) => authedFetchMoc
 
 import {
   fetchReview, setName, approve, mergeSpeakers, markSpeaker, mergeCheck,
-  searchPoliticians, acceptAllSuggestions,
+  searchPoliticians, acceptAllSuggestions, linkPolitician,
 } from "./reviewQueries";
 
 const reply = (status: number, body: unknown) => ({
@@ -82,7 +82,7 @@ describe("reviewQueries", () => {
     await expect(acceptAllSuggestions("m1")).resolves.toEqual({ accepted: ["S1"] });
   });
 
-  it("searchPoliticians maps flat rows and drops unlinkable ones", async () => {
+  it("searchPoliticians maps flat rows, keeps null-slug rows, drops null-id rows", async () => {
     authedFetchMock.mockResolvedValueOnce(reply(200, [
       { id: "p1", slug: "jane-doe", full_name: "Jane Doe", office_title: "Mayor" },
       { id: null, slug: null, full_name: "", office_title: "Vacant" },
@@ -90,7 +90,15 @@ describe("reviewQueries", () => {
     ]));
     await expect(searchPoliticians("jane")).resolves.toEqual([
       { politicianId: "p1", politicianSlug: "jane-doe", name: "Jane Doe", office: "Mayor" },
+      { politicianId: "p2", politicianSlug: null, name: "No Slug", office: "Clerk" },
     ]);
     expect(authedFetchMock).toHaveBeenCalledWith("/api/essentials/candidates/search-by-name?q=jane");
+  });
+
+  it("linkPolitician sends politicianSlug null when absent", async () => {
+    authedFetchMock.mockResolvedValueOnce(reply(200, {}));
+    await linkPolitician("m1", "S1", { politicianId: "p2", name: "No Slug" });
+    expect(JSON.parse(authedFetchMock.mock.calls[0][1].body))
+      .toEqual({ politicianId: "p2", politicianSlug: null, name: "No Slug" });
   });
 });

@@ -45,8 +45,8 @@ export const setName = (id: string, label: string, name: string) =>
 
 export const linkPolitician = (
   id: string, label: string,
-  p: { politicianId: string; politicianSlug: string; name: string },
-) => postJson<SpeakerReview>(`${speakerBase(id, label)}/link`, p);
+  p: { politicianId: string; politicianSlug?: string | null; name: string },
+) => postJson<SpeakerReview>(`${speakerBase(id, label)}/link`, { ...p, politicianSlug: p.politicianSlug ?? null });
 
 export const unlinkPolitician = (id: string, label: string) =>
   postJson<SpeakerReview>(`${speakerBase(id, label)}/unlink`);
@@ -111,7 +111,7 @@ type FlatPolitician = {
   id: string | null; slug: string | null; full_name: string; office_title: string;
 };
 
-/** Public search (needs 2+ characters). Vacant seats and rows without a slug cannot be linked, so they are dropped. */
+/** Public search (needs 2+ characters). Vacant seats (null id) cannot be linked and are dropped; a null slug is kept. */
 export async function searchPoliticians(q: string): Promise<PoliticianHit[]> {
   const res = await authedFetch(
     `/api/essentials/candidates/search-by-name?q=${encodeURIComponent(q)}`,
@@ -119,10 +119,10 @@ export async function searchPoliticians(q: string): Promise<PoliticianHit[]> {
   if (!res.ok) throw await apiError(res);
   const rows = (await res.json()) as FlatPolitician[];
   return rows
-    .filter((r) => r.id && r.slug)
+    .filter((r) => r.id)
     .map((r) => ({
       politicianId: r.id as string,
-      politicianSlug: r.slug as string,
+      politicianSlug: r.slug ?? null,
       name: r.full_name,
       office: r.office_title,
     }));
