@@ -14,6 +14,9 @@ on:
       max_runtime_minutes:
         description: "Stop starting new sessions past this many minutes"
         default: "240"
+      dates:
+        description: "Re-process these dates (comma-separated YYYY-MM-DD), even if already in the DB. Leave empty for normal discovery."
+        default: ""
 
 concurrency:
   group: house-floor-weekly
@@ -76,11 +79,13 @@ jobs:
           LOOKBACK_DAYS: ${{ github.event.inputs.lookback_days || '14' }}
           MAX_SESSIONS: ${{ github.event.inputs.max_sessions || '12' }}
           MAX_RUNTIME_MINUTES: ${{ github.event.inputs.max_runtime_minutes || '240' }}
+          DATES: ${{ github.event.inputs.dates || '' }}
         run: |
           python -m src.floor_dispatch \
             --lookback-days "$LOOKBACK_DAYS" \
             --max-sessions "$MAX_SESSIONS" \
-            --max-runtime-minutes "$MAX_RUNTIME_MINUTES"
+            --max-runtime-minutes "$MAX_RUNTIME_MINUTES" \
+            ${DATES:+--dates "$DATES"}
 
       - name: Stage floor session artifacts (JSON only)
         if: always()
