@@ -12,6 +12,11 @@ meetings whose summary actually changes.
 A name claimed by two labels is ambiguous and is left alone (reported).
 Placeholder names ("Unidentified Speaker", "Non-speaker") are never tagged.
 roll_call and vote sections are skipped entirely: their member lists are names.
+Section titles are never tagged.
+
+This only updates the database. A later re-publish from the Mac rewrites the
+summary from the local summary.json (plain names), so re-run this conversion
+after any Mac re-publish of a converted meeting, or regenerate the summary.
 
 Usage (standalone scripts do NOT auto-load .env.local):
 
@@ -146,7 +151,9 @@ def convert_summary(summary: dict, names_by_label: dict[str, str | None]) -> Con
     """Convert prose and describe every change that alters public text.
 
     Converts executive_summary, key_decisions, highlights, and each section's
-    title and content. Everything else, and roll_call/vote sections, is kept.
+    content. Section titles are kept as plain text (meeting_topics.section_title
+    copies them and is shown without tag resolution). Everything else, and
+    roll_call/vote sections, is kept.
     """
     new = copy.deepcopy(summary)
     prose_before: list[str] = []
@@ -166,9 +173,8 @@ def convert_summary(summary: dict, names_by_label: dict[str, str | None]) -> Con
     for sec in new.get("sections") or []:
         if not isinstance(sec, dict) or sec.get("section_type") in SKIPPED_SECTION_TYPES:
             continue
-        for key in ("title", "content"):
-            if key in sec:
-                sec[key] = _map_prose(sec[key], conv)
+        if "content" in sec:
+            sec["content"] = _map_prose(sec["content"], conv)
 
     outside = _TAG_SPLIT_RE.sub(" ", "\n".join(prose_before))
 

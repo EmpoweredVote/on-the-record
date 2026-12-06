@@ -94,7 +94,8 @@ def test_convert_summary_prose_only():
     assert new["executive_summary"] == "[[SPEAKER_01]] led."
     assert new["key_decisions"] == ["[[SPEAKER_03]] moved."]
     assert new["highlights"] == ["[[SPEAKER_02]] spoke."]
-    assert new["sections"][0]["title"] == "[[SPEAKER_01]] intro"
+    # Titles are never tagged: meeting_topics.section_title copies them as plain text.
+    assert new["sections"][0]["title"] == "Jane Doe intro"
     assert new["sections"][0]["content"] == "[[SPEAKER_03]] said hi."
     assert new["sections"][0]["start"] == 1
     assert new["sections"][1] == summary["sections"][1]

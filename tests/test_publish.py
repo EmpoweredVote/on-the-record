@@ -992,3 +992,30 @@ def test_upsert_meeting_update_keeps_existing_thumbnail_when_none():
     _upsert_meeting(cur, meeting, None)
     write_sql, _params = cur.calls[1]
     assert "thumbnail_url = COALESCE(%s, thumbnail_url)" in write_sql
+
+
+def test_replace_topics_resolves_speaker_tags_in_section_titles(monkeypatch):
+    """meeting_topics.section_title is shown as-is, so it stores resolved text."""
+    import src.publish as publish
+    from src.models import (Meeting, MeetingSummary, SectionTopic, SpeakerMapping,
+                            SummarySection)
+
+    m = Meeting(meeting_id="m1", city="X", date="2026-04-01")
+    m.speakers = {"SPEAKER_01": SpeakerMapping(speaker_label="SPEAKER_01", speaker_name="Jane Doe")}
+    m.summary = MeetingSummary(sections=[
+        SummarySection(section_type="discussion", title="[[SPEAKER_01]] on [[SPEAKER_09]]",
+                       content="[[SPEAKER_01]] spoke."),
+    ])
+    m.section_topics = [SectionTopic(section_index=0, topic_keys=["housing"])]
+    captured = []
+    monkeypatch.setattr(publish.psycopg2.extras, "execute_values",
+                        lambda cur, sql, rows: captured.extend(rows))
+
+    class _Cur:
+        def execute(self, *a, **k): pass
+
+    publish._replace_topics(_Cur(), "muid", m)
+
+    (row,) = captured
+    assert row[6] == "Jane Doe on Unidentified speaker"
+    assert m.summary.sections[0].title == "[[SPEAKER_01]] on [[SPEAKER_09]]"  # summary stays tagged

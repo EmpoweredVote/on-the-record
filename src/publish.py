@@ -1205,8 +1205,13 @@ def _replace_topics(cur, meeting_uuid: str, meeting: "Meeting") -> None:
         (meeting_uuid,),
     )
 
+    from .summarize import resolve_speaker_tags
+
     sections = meeting.summary.sections
     model = meeting.summary.model or None
+    # The summary JSON keeps its [[LABEL]] tags (the API resolves them), but
+    # section_title is read as-is by topic pages, so it stores resolved names.
+    names = {label: m.speaker_name for label, m in meeting.speakers.items() if m.speaker_name}
     rows = []
     for st in meeting.section_topics:
         if st.section_index < 0 or st.section_index >= len(sections):
@@ -1216,7 +1221,8 @@ def _replace_topics(cur, meeting_uuid: str, meeting: "Meeting") -> None:
             rows.append((
                 meeting_uuid, st.section_index, key, "predicted",
                 st.confidence, model,
-                sec.title, sec.section_type, sec.start_time, sec.end_time,
+                resolve_speaker_tags(sec.title, names), sec.section_type,
+                sec.start_time, sec.end_time,
             ))
 
     if rows:
