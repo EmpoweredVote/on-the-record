@@ -577,7 +577,8 @@ def _speaker_meeting(speakers):
 def test_publish_meeting_refuses_duplicate_named_speakers(monkeypatch):
     import src.publish as publish
 
-    _stub_publish_db(monkeypatch, publish)
+    exits = _stub_publish_db(monkeypatch, publish)
+    _forbid_writes_after_guard(monkeypatch, publish)
     speakers = {
         "SPEAKER_19": SpeakerMapping("SPEAKER_19", "City Common Council - District 6 Zulich"),
         "SPEAKER_07": SpeakerMapping("SPEAKER_07", "City Common Council - District 6 Zulich"),
@@ -591,36 +592,31 @@ def test_publish_meeting_refuses_duplicate_named_speakers(monkeypatch):
     assert "'City Common Council - District 6 Zulich'" in msg
     assert "SPEAKER_07, SPEAKER_19" in msg
     assert "Merge them in review" in msg
+    assert exits == [ValueError]  # the transaction exited via the error (rollback)
 
 
-def test_publish_meeting_clean_names_reach_db_stage(monkeypatch):
-    """Placement pin: the duplicate check sits BEFORE any DB work, and a clean
-    meeting sails past it (the sentinel at _require_db_url is what fires)."""
+def test_publish_meeting_clean_names_reach_db_stage(monkeypatch, tmp_path):
+    """A clean meeting passes the duplicate guard (which runs inside the
+    transaction, on the overlaid speakers) and the publish completes."""
     import src.publish as publish
 
-    def sentinel():
-        raise RuntimeError("reached-db-stage")
-
-    monkeypatch.setattr(publish, "_require_db_url", sentinel)
+    exits = _stub_publish_ok(monkeypatch, publish, tmp_path)
     speakers = {
         "SPEAKER_00": SpeakerMapping("SPEAKER_00", "Mayor Johnson"),
         "SPEAKER_01": SpeakerMapping("SPEAKER_01", "Kate Rosenbarger"),
     }
-    with pytest.raises(RuntimeError, match="reached-db-stage"):
-        publish.publish_meeting(_speaker_meeting(speakers))
+    assert publish.publish_meeting(_speaker_meeting(speakers)).meeting_id == "2026-06-10-council"
+    assert exits == [None]  # transaction committed, guard did not raise
 
 
-def test_publish_meeting_allows_crec_duplicate_named_speakers(monkeypatch):
+def test_publish_meeting_allows_crec_duplicate_named_speakers(monkeypatch, tmp_path):
     """A member who spoke under two diarized labels — both resolved from the
     Congressional Record — is a legitimate diarization split (identify.py's
     _dedupe_identities already keeps both), not a mis-identification. publish
     must not refuse this the way it refuses an ordinary name collision."""
     import src.publish as publish
 
-    def sentinel():
-        raise RuntimeError("reached-db-stage")
-
-    monkeypatch.setattr(publish, "_require_db_url", sentinel)
+    exits = _stub_publish_ok(monkeypatch, publish, tmp_path)
     speakers = {
         "SPEAKER_48": SpeakerMapping(
             "SPEAKER_48", "Rep. Brian Mast", confidence=0.97,
@@ -631,8 +627,8 @@ def test_publish_meeting_allows_crec_duplicate_named_speakers(monkeypatch):
             id_method="congressional_record",
         ),
     }
-    with pytest.raises(RuntimeError, match="reached-db-stage"):
-        publish.publish_meeting(_speaker_meeting(speakers))
+    assert publish.publish_meeting(_speaker_meeting(speakers)).meeting_id == "2026-06-10-council"
+    assert exits == [None]  # transaction committed, guard did not raise
 
 
 def test_publish_meeting_still_refuses_mixed_crec_and_non_crec_duplicate(monkeypatch):
@@ -641,7 +637,8 @@ def test_publish_meeting_still_refuses_mixed_crec_and_non_crec_duplicate(monkeyp
     diarization split. The CREC carve-out must not swallow this case."""
     import src.publish as publish
 
-    _stub_publish_db(monkeypatch, publish)
+    exits = _stub_publish_db(monkeypatch, publish)
+    _forbid_writes_after_guard(monkeypatch, publish)
     speakers = {
         "SPEAKER_48": SpeakerMapping(
             "SPEAKER_48", "Rep. Brian Mast", confidence=0.97,
@@ -654,17 +651,15 @@ def test_publish_meeting_still_refuses_mixed_crec_and_non_crec_duplicate(monkeyp
     }
     with pytest.raises(ValueError, match="Cannot publish"):
         publish.publish_meeting(_speaker_meeting(speakers))
+    assert exits == [ValueError]
 
 
-def test_publish_meeting_duplicate_check_ignores_placeholder_statuses(monkeypatch):
+def test_publish_meeting_duplicate_check_ignores_placeholder_statuses(monkeypatch, tmp_path):
     """Two 'Unidentified Speaker' or 'Non-speaker' rows are a valid published
     state — placeholder names are not identities and must not block publish."""
     import src.publish as publish
 
-    def sentinel():
-        raise RuntimeError("reached-db-stage")
-
-    monkeypatch.setattr(publish, "_require_db_url", sentinel)
+    exits = _stub_publish_ok(monkeypatch, publish, tmp_path)
     speakers = {
         "S0": SpeakerMapping("S0", "Unidentified Speaker", local_slug="u-1",
                              speaker_status="unidentified"),
@@ -673,8 +668,8 @@ def test_publish_meeting_duplicate_check_ignores_placeholder_statuses(monkeypatc
         "S2": SpeakerMapping("S2", "Non-speaker", speaker_status="non_speaker"),
         "S3": SpeakerMapping("S3", "Non-speaker", speaker_status="non_speaker"),
     }
-    with pytest.raises(RuntimeError, match="reached-db-stage"):
-        publish.publish_meeting(_speaker_meeting(speakers))
+    assert publish.publish_meeting(_speaker_meeting(speakers)).meeting_id == "2026-06-10-council"
+    assert exits == [None]  # transaction committed, guard did not raise
 
 
 # ---------------------------------------------------------------------------
@@ -899,9 +894,13 @@ def _stub_publish_db(monkeypatch, publish):
         def execute(self, *a, **k): pass
         def fetchone(self): return ("muid",)
         def fetchall(self): return []
+    exits = []
+
     class _Conn:
         def __enter__(self): return self
-        def __exit__(self, *a): return False
+        def __exit__(self, exc_type, *a):
+            exits.append(exc_type)
+            return False
         def cursor(self): return _Cur()
         def close(self): pass
     monkeypatch.setattr(publish.psycopg2, "connect", lambda *a, **k: _Conn())
@@ -910,6 +909,23 @@ def _stub_publish_db(monkeypatch, publish):
         monkeypatch.setattr(publish, fn, lambda *a, **k: "muid")
     monkeypatch.setattr(publish, "_upsert_speakers", lambda *a, **k: {})
     monkeypatch.setattr(publish, "_replace_segments", lambda *a, **k: 0)
+    return exits
+
+
+def _stub_publish_ok(monkeypatch, publish, tmp_path):
+    """Stub the DB and the post-commit side effects; returns the exit-type list."""
+    from src import config
+    exits = _stub_publish_db(monkeypatch, publish)
+    monkeypatch.setattr(config, "MEETINGS_DIR", tmp_path)
+    monkeypatch.setattr(publish, "_upload_review_files_for", lambda *a, **k: None)
+    return exits
+
+
+def _forbid_writes_after_guard(monkeypatch, publish):
+    def boom(*a, **k):
+        raise AssertionError("write reached after the duplicate guard should have raised")
+    monkeypatch.setattr(publish, "_upsert_speakers", boom)
+    monkeypatch.setattr(publish, "_replace_segments", boom)
 
 
 def test_publish_meeting_calls_name_suggestion_override_log(monkeypatch, tmp_path, capsys):
