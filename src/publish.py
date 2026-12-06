@@ -417,7 +417,7 @@ def _upsert_local_people(cur, meeting: Meeting) -> None:
             VALUES (%s, %s, %s, NOW(), NOW())
             ON CONFLICT (slug) DO UPDATE SET
               name = EXCLUDED.name,
-              role = EXCLUDED.role,
+              role = COALESCE(EXCLUDED.role, meetings.local_people.role),
               updated_at = NOW()
             """,
             (
@@ -1301,23 +1301,8 @@ def _upload_review_dir(review_cloud, meeting: Meeting, directory: Path, meeting_
         return False
 
 
-def publish_meeting(
-    meeting: Meeting, body_slug: Optional[str] = None, trigger_deploy: bool = True,
-    status: str = "published",
-    meeting_dir: Optional[Path] = None,
-) -> PublishResult:
-    """Push one meeting into the meetings.* schema. Idempotent by slug.
-
-    ``meeting_dir`` is where the review files live; it defaults to
-    ``config.MEETINGS_DIR / meeting_id``.
-
-    ``trigger_deploy`` is retained for backward compatibility but is now
-    ignored. The site reads data live from the API; deploys happen via git push,
-    not per-publish rebuild hooks.
-    """
-    from .clip import absolutize_meeting_times
-    meeting = absolutize_meeting_times(meeting)
-
+def _refuse_duplicate_named_speakers(meeting: Meeting) -> None:
+    """Raise if two published speakers share a name. Runs on the overlaid speakers."""
     # Two named, non-placeholder speakers sharing a name is never a valid
     # published state (identify's dedupe guard enforces this, but a review
     # rename can re-create it — and downstream, memo reconciliation drops the
@@ -1349,6 +1334,24 @@ def publish_meeting(
             "Merge them in review before publishing."
         )
 
+
+def publish_meeting(
+    meeting: Meeting, body_slug: Optional[str] = None, trigger_deploy: bool = True,
+    status: str = "published",
+    meeting_dir: Optional[Path] = None,
+) -> PublishResult:
+    """Push one meeting into the meetings.* schema. Idempotent by slug.
+
+    ``meeting_dir`` is where the review files live; it defaults to
+    ``config.MEETINGS_DIR / meeting_id``.
+
+    ``trigger_deploy`` is retained for backward compatibility but is now
+    ignored. The site reads data live from the API; deploys happen via git push,
+    not per-publish rebuild hooks.
+    """
+    from .clip import absolutize_meeting_times
+    meeting = absolutize_meeting_times(meeting)
+
     db_url = _require_db_url()
 
     conn = psycopg2.connect(db_url)
@@ -1364,6 +1367,8 @@ def publish_meeting(
                         "UPDATE meetings.meetings SET status = 'draft' WHERE id = %s",
                         (meeting_uuid,),
                     )
+                # Guard on the overlaid names: raising rolls back the whole transaction.
+                _refuse_duplicate_named_speakers(meeting)
                 _upsert_event_orgs(cur, meeting.meeting_id, meeting.event_orgs)
                 _upsert_local_people(cur, meeting)
                 label_to_uuid = _upsert_speakers(cur, meeting, meeting_uuid)

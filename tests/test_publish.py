@@ -577,11 +577,7 @@ def _speaker_meeting(speakers):
 def test_publish_meeting_refuses_duplicate_named_speakers(monkeypatch):
     import src.publish as publish
 
-    class NoDB:
-        def connect(self, *a, **k):
-            raise AssertionError("psycopg2.connect must not be reached")
-
-    monkeypatch.setattr(publish, "psycopg2", NoDB())
+    _stub_publish_db(monkeypatch, publish)
     speakers = {
         "SPEAKER_19": SpeakerMapping("SPEAKER_19", "City Common Council - District 6 Zulich"),
         "SPEAKER_07": SpeakerMapping("SPEAKER_07", "City Common Council - District 6 Zulich"),
@@ -645,11 +641,7 @@ def test_publish_meeting_still_refuses_mixed_crec_and_non_crec_duplicate(monkeyp
     diarization split. The CREC carve-out must not swallow this case."""
     import src.publish as publish
 
-    class NoDB:
-        def connect(self, *a, **k):
-            raise AssertionError("psycopg2.connect must not be reached")
-
-    monkeypatch.setattr(publish, "psycopg2", NoDB())
+    _stub_publish_db(monkeypatch, publish)
     speakers = {
         "SPEAKER_48": SpeakerMapping(
             "SPEAKER_48", "Rep. Brian Mast", confidence=0.97,

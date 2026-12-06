@@ -146,6 +146,10 @@ def apply_approved_reviews(cur, meeting, meeting_uuid: str) -> dict:
             result["reset"].append(label)
             result["back_to_draft"] = True
             continue
+        # local_role belongs to whoever the new run matched; keep it only when the
+        # approved person is that same local person.
+        if pol_id or pol_slug or not local_slug or local_slug != mapping.local_slug:
+            mapping.local_role = None
         mapping.speaker_name = display_name
         mapping.politician_id = pol_id
         mapping.politician_slug = pol_slug

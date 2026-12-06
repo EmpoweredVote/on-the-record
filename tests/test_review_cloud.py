@@ -213,7 +213,8 @@ def test_vanished_label_resets_to_proposed_and_forces_draft():
     assert out == {"applied": [], "reset": ["SPEAKER_00"], "back_to_draft": True}
     updates = [c for c in cur.calls if c[0].startswith("UPDATE meetings.speaker_reviews")]
     assert len(updates) == 1
-    assert "'proposed'" in updates[0][0] or "proposed" in str(updates[0][1])
+    assert "status = 'proposed'" in updates[0][0]
+    assert "approved_by = NULL" in updates[0][0]
     assert "uuid-1" in updates[0][1] and "SPEAKER_00" in updates[0][1]
     assert m.speakers["SPEAKER_01"].speaker_name == "Local Name"
 
@@ -255,8 +256,6 @@ def _publish_with(monkeypatch, tmp_path, review_result):
                         lambda cur, m, uid: review_result)
     executed = []
 
-    def spy(self, sql, params=None):
-        executed.append((" ".join(sql.split()), params))
     # _stub_publish_db's cursor swallows execute; wrap connect to record
     orig_connect = publish.psycopg2.connect
 
@@ -322,3 +321,87 @@ def test_missing_meeting_dir_records_false(monkeypatch, tmp_path):
     publish._upload_review_files_for("db", Meeting(meeting_id="m1", city="X", date="2026-04-01"), "muid", None)
 
     assert recorded == [("muid", False)]
+
+
+def _approved_cur(label, name, local_slug=None, pol_id=None, pol_slug=None):
+    return _FakeCur([(label, "approved", None, name, pol_id, pol_slug, local_slug)])
+
+
+def test_overlay_drops_local_role_when_local_slug_changes():
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with()
+    m.speakers["SPEAKER_00"].local_slug = "other-person"
+    m.speakers["SPEAKER_00"].local_role = "public_comment"
+    apply_approved_reviews(_approved_cur("SPEAKER_00", "Jane Staff", "jane-staff"), m, "u")
+    assert m.speakers["SPEAKER_00"].local_role is None
+
+
+def test_overlay_keeps_local_role_when_same_local_slug():
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with()
+    m.speakers["SPEAKER_00"].local_slug = "jane-staff"
+    m.speakers["SPEAKER_00"].local_role = "staff"
+    apply_approved_reviews(_approved_cur("SPEAKER_00", "Jane Staff", "jane-staff"), m, "u")
+    assert m.speakers["SPEAKER_00"].local_role == "staff"
+
+
+def test_overlay_drops_local_role_for_politician_or_no_local_slug():
+    from src.review_cloud import apply_approved_reviews
+
+    for cur in (_approved_cur("SPEAKER_00", "X", "jane-staff", pol_id="p"),
+                _approved_cur("SPEAKER_00", "X", None)):
+        m = _meeting_with()
+        m.speakers["SPEAKER_00"].local_slug = "jane-staff"
+        m.speakers["SPEAKER_00"].local_role = "staff"
+        apply_approved_reviews(cur, m, "u")
+        assert m.speakers["SPEAKER_00"].local_role is None
+
+
+def test_local_people_upsert_never_overwrites_role_with_null():
+    import src.publish as publish
+    from src.models import SpeakerMapping
+
+    m = _meeting_with()
+    m.speakers["SPEAKER_00"].local_slug = "jane-staff"
+    m.speakers["SPEAKER_00"].local_role = None
+    cur = _FakeCur()
+    publish._upsert_local_people(cur, m)
+    sql = cur.calls[0][0]
+    assert "role = COALESCE(EXCLUDED.role, meetings.local_people.role)" in sql
+    assert cur.calls[0][1][2] is None
+
+
+def _publish_dup_case(monkeypatch, tmp_path, rows, speakers):
+    import src.publish as publish
+    from src import config
+    from src.models import Meeting, SpeakerMapping
+    from tests.test_publish import _stub_publish_db
+
+    _stub_publish_db(monkeypatch, publish)
+    monkeypatch.setattr(config, "MEETINGS_DIR", tmp_path)
+    monkeypatch.setattr(publish, "_upload_review_files_for", lambda *a, **k: None)
+    real_apply = review_cloud.apply_approved_reviews
+    monkeypatch.setattr(review_cloud, "apply_approved_reviews",
+                        lambda cur, m, uid: real_apply(_FakeCur(rows), m, uid))
+    m = Meeting(meeting_id="m1", city="X", date="2026-04-01")
+    m.speakers = {l: SpeakerMapping(speaker_label=l, speaker_name=n) for l, n in speakers.items()}
+    return publish, m
+
+
+def test_overlay_creating_duplicate_name_is_refused(monkeypatch, tmp_path):
+    import pytest
+
+    rows = [("SPEAKER_00", "approved", None, "Jane Doe", None, None, None)]
+    publish, m = _publish_dup_case(monkeypatch, tmp_path, rows,
+                                   {"SPEAKER_00": "Someone Else", "SPEAKER_04": "Jane Doe"})
+    with pytest.raises(ValueError, match="Cannot publish"):
+        publish.publish_meeting(m, None)
+
+
+def test_overlay_that_fixes_duplicate_name_is_published(monkeypatch, tmp_path):
+    rows = [("SPEAKER_01", "approved", None, "John Smith", None, None, None)]
+    publish, m = _publish_dup_case(monkeypatch, tmp_path, rows,
+                                   {"SPEAKER_00": "Jane Doe", "SPEAKER_01": "Jane Doe"})
+    assert publish.publish_meeting(m, None).meeting_id == "m1"
