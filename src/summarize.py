@@ -43,6 +43,33 @@ def _format_ts(seconds: float) -> str:
 # Transcript formatting helpers
 # ---------------------------------------------------------------------------
 
+TAG_INSTRUCTION = (
+    "Refer to every speaker only by their tag exactly as written, for example "
+    "[[SPEAKER_03]]. Never write a speaker's name or a description such as "
+    "\"an unidentified speaker\" instead of the tag."
+)
+
+_TAG_RE = re.compile(r"\[\[[^\]]*\]\]")
+
+
+def _speaker_tag(seg: Segment) -> str:
+    """`[[LABEL]] (name)` — the API resolves the tag to the current display name."""
+    return f"[[{seg.speaker_label}]] ({seg.speaker_name or 'unnamed'})"
+
+
+def untagged_speaker_mentions(text: str, names: list[str]) -> list[str]:
+    """Names from `names` that appear in `text` outside a [[tag]] (whole-word, case-insensitive)."""
+    outside = _TAG_RE.sub(" ", text or "")
+    found = []
+    for name in names:
+        name = (name or "").strip()
+        if not name or name in found:
+            continue
+        if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", outside, re.IGNORECASE):
+            found.append(name)
+    return found
+
+
 def _condensed_transcript(segments: list[Segment], max_chars_per_seg: int = 120) -> str:
     """Build a condensed transcript for section classification.
 
@@ -53,7 +80,7 @@ def _condensed_transcript(segments: list[Segment], max_chars_per_seg: int = 120)
     for seg in segments:
         if not seg.text:
             continue
-        speaker = seg.speaker_name or seg.speaker_label
+        speaker = _speaker_tag(seg)
         ts = _format_ts(seg.start_time)
         text = seg.text[:max_chars_per_seg]
         if len(seg.text) > max_chars_per_seg:
@@ -136,7 +163,7 @@ def _full_section_transcript(segments: list[Segment], start: int, end: int) -> s
             continue
         if not seg.text:
             continue
-        speaker = seg.speaker_name or seg.speaker_label
+        speaker = _speaker_tag(seg)
         ts = _format_ts(seg.start_time)
         lines.append(f"[{ts}] {speaker}: {seg.text}")
     return "\n".join(lines)
@@ -300,7 +327,9 @@ Use > blockquote format for notable direct quotes with speaker attribution.
 Include timestamps in [MM:SS] format when referencing specific moments.
 
 Respond with ONLY the markdown summary content. Do NOT include a title/heading — just the summary body.
-Do not start with "## ..." or "# ..." — the title is added separately."""
+Do not start with "## ..." or "# ..." — the title is added separately.
+
+""" + TAG_INSTRUCTION
 
 
 _EXTRACT_ROLL_CALL_SYSTEM = """You are extracting roll call information from a {subject} transcript.
@@ -360,6 +389,23 @@ def _summarize_discussion(
         }],
     )
     return message.content[0].text.strip()
+
+
+def _brief_section_summary(client, sec_type: str, section_transcript: str, event_kind) -> str:
+    """1-2 sentence classify-model summary for opening/closing/procedural sections."""
+    with llm_call_site("summarize.brief"):
+        msg = client.messages.create(
+            model=config.SUMMARY_CLASSIFY_MODEL,
+            max_tokens=512,
+            messages=[{
+                "role": "user",
+                "content": _framed(
+                    f"Briefly summarize this {sec_type} section of a {{short_subject}} "
+                    f"in 1-2 sentences. {TAG_INSTRUCTION}\n\n", event_kind
+                ) + section_transcript,
+            }],
+        )
+    return msg.content[0].text.strip()
 
 
 @llm_call_site("summarize.rollcall")
@@ -466,7 +512,9 @@ Respond with ONLY valid JSON:
     "Passed Affordable Housing Ordinance 7-2 with rental property amendment",
     ...
   ]
-}"""
+}
+
+""" + TAG_INSTRUCTION
 
 
 # ---------------------------------------------------------------------------
@@ -487,13 +535,15 @@ Write 2-4 paragraphs in plain language covering:
 - What the interviewer asked
 - What the subject said (their position, any specific claims or commitments)
 - Any notable quotes (use direct quotes sparingly and accurately)
-Do not editorialize. Attribute all claims to the speaker by name."""
+Do not editorialize. Attribute all claims to the speaker.
+""" + TAG_INSTRUCTION
 
 _INTERVIEW_EXECUTIVE_SYSTEM = """You are writing an executive summary of a media interview.
 Open with: "In an interview with [outlet], [subject name] discussed..."
 Then 2-3 sentences covering the main topics.
 Then extract 3-5 key claims or commitments the subject made as bullet points.
-Return JSON: {"executive_summary": "...", "highlights": ["...", "..."]}"""
+Return JSON: {"executive_summary": "...", "highlights": ["...", "..."]}
+""" + TAG_INSTRUCTION
 
 
 @llm_call_site("summarize.exec")
@@ -689,6 +739,18 @@ def _generate_interview_executive_summary(
 # Main entry point
 # ---------------------------------------------------------------------------
 
+def _warn_untagged(meeting: Meeting, executive: str, decisions: list[str], sections) -> None:
+    """Print one warning line listing speaker names written bare instead of as tags."""
+    names = sorted({s.speaker_name for s in meeting.segments if s.speaker_name})
+    if not names:
+        return
+    prose = [executive or "", *[str(d) for d in decisions or []]]
+    prose += [sec.content for sec in sections if sec.section_type not in ("roll_call", "vote")]
+    bare = untagged_speaker_mentions("\n".join(prose), names)
+    if bare:
+        print(f"    Warning: summary names speakers without tags: {', '.join(bare)}")
+
+
 def generate_summary(
     meeting: Meeting,
     progress_callback: Optional[callable] = None,
@@ -808,19 +870,7 @@ def generate_summary(
         else:
             # Opening, closing, procedural — brief classify-model summary
             if section_transcript.strip():
-                with llm_call_site("summarize.brief"):
-                    msg = client.messages.create(
-                        model=config.SUMMARY_CLASSIFY_MODEL,
-                        max_tokens=512,
-                        messages=[{
-                            "role": "user",
-                            "content": _framed(
-                                f"Briefly summarize this {sec_type} section of a {{short_subject}} "
-                                f"in 1-2 sentences:\n\n", kind
-                            ) + section_transcript,
-                        }],
-                    )
-                content = msg.content[0].text.strip()
+                content = _brief_section_summary(client, sec_type, section_transcript, kind)
             else:
                 content = ""
 
@@ -840,6 +890,8 @@ def generate_summary(
         executive, decisions = _generate_interview_executive_summary(client, summary_sections, meeting)
     else:
         executive, decisions = _generate_executive_summary(client, summary_sections, meeting)
+
+    _warn_untagged(meeting, executive, decisions, summary_sections)
 
     return MeetingSummary(
         executive_summary=executive,
