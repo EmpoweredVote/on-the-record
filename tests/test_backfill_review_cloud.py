@@ -36,10 +36,20 @@ def test_matching_identity_approved():
     assert bf.classify_meeting(local, db, "published") == {"S0": "approved"}
 
 
-def test_local_non_speaker_mark_differing_from_db_is_proposed():
-    local = {"S0": ident(None, status="non_speaker")}
-    db = {"S0": ident("Some Name")}
-    assert bf.classify_meeting(local, db, "published") == {"S0": "proposed"}
+def test_published_meeting_approves_live_identity_over_local_difference():
+    # The live database is what the public sees; a stale Mac copy must not become a proposal.
+    local = {"S0": ident(None, status="non_speaker"),
+             "S1": ident("Jane Doe", pol_id="old-dup"),
+             "S2": ident()}
+    db = {"S0": ident("Some Name"), "S1": ident("Jane Doe", pol_id="live"), "S2": ident("Named Later")}
+    assert bf.classify_meeting(local, db, "published") == {
+        "S0": "approved", "S1": "approved", "S2": "approved"}
+
+
+def test_published_meeting_without_live_identity_is_unreviewed():
+    local = {"S0": ident("Jane Doe")}
+    db = {"S0": ident()}
+    assert bf.classify_meeting(local, db, "published") == {"S0": "unreviewed"}
 
 
 def test_placeholder_names_map_to_status():
@@ -163,8 +173,8 @@ def test_dry_run_makes_no_calls(tmp_path):
 
 
 def test_apply_seeds_complete_snapshot(tmp_path):
-    _mk_meeting(tmp_path, name="Jane Roe")  # local differs -> proposed with local identity
-    cur, up = FakeCur(), Uploader()
+    _mk_meeting(tmp_path, name="Jane Roe")  # draft meeting -> proposed with local identity
+    cur, up = FakeCur(db_status="draft"), Uploader()
     bf.backfill(FakeConn(cur), tmp_path, apply=True, upload_files=up.upload_files,
                 upload_audio=up.upload_audio)
     (params,) = cur.inserts
@@ -188,11 +198,20 @@ def test_approved_row_stores_db_identity_when_only_slug_differs(tmp_path):
                       None, "backfill", True, "backfill", True)
 
 
+def test_published_apply_stores_live_identity_not_local(tmp_path):
+    _mk_meeting(tmp_path, name="Jane Roe")  # Mac copy differs from the live "Jane Doe"
+    cur, up = FakeCur(), Uploader()
+    bf.backfill(FakeConn(cur), tmp_path, apply=True, upload_files=up.upload_files,
+                upload_audio=up.upload_audio)
+    (params,) = cur.inserts
+    assert params[2:5] == ("approved", None, "Jane Doe")
+
+
 def test_unreviewed_row_stores_db_identity(tmp_path):
     d = _mk_meeting(tmp_path)
     (d / "transcript_named.json").write_text(json.dumps(
         {"speakers": {"SPEAKER_00": {"speaker_label": "SPEAKER_00"}}}))
-    cur, up = FakeCur(), Uploader()
+    cur, up = FakeCur(db_status="draft"), Uploader()
     bf.backfill(FakeConn(cur), tmp_path, apply=True, upload_files=up.upload_files,
                 upload_audio=up.upload_audio)
     (params,) = cur.inserts
