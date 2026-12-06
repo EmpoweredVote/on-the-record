@@ -95,3 +95,67 @@ def upload_review_audio(audio_path: Path, meeting_uuid: str) -> bool:
     except OSError as exc:
         raise ReviewUploadError(f"could not read {audio_path.name}: {exc}") from exc
     return True
+
+
+def apply_approved_reviews(cur, meeting, meeting_uuid: str) -> dict:
+    """Overlay approved speaker_reviews onto meeting.speakers before upsert.
+
+    A review row is a complete identity snapshot, so an approved row overwrites
+    the mapping's identity fields (null means cleared). An approved review whose
+    label is not in the new run is reset to ``proposed`` (its picks stay as hints)
+    and the meeting must be published as a draft.
+
+    Returns {"applied": [labels], "reset": [labels], "back_to_draft": bool}.
+    """
+    import psycopg2.errors
+
+    result = {"applied": [], "reset": [], "back_to_draft": False}
+    # Savepoint: the table may not exist yet, and that error must not abort the
+    # caller's transaction.
+    cur.execute("SAVEPOINT speaker_reviews_read")
+    try:
+        cur.execute(
+            """
+            SELECT label, status, speaker_status, display_name,
+                   politician_id, politician_slug, local_slug
+            FROM meetings.speaker_reviews
+            WHERE meeting_id = %s
+            """,
+            (meeting_uuid,),
+        )
+        rows = cur.fetchall()
+    except psycopg2.errors.UndefinedTable:
+        cur.execute("ROLLBACK TO SAVEPOINT speaker_reviews_read")
+        return result
+    cur.execute("RELEASE SAVEPOINT speaker_reviews_read")
+
+    for label, status, speaker_status, display_name, pol_id, pol_slug, local_slug in rows:
+        if status != "approved":
+            continue
+        mapping = meeting.speakers.get(label)
+        if mapping is None:
+            cur.execute(
+                """
+                UPDATE meetings.speaker_reviews
+                SET status = 'proposed', approved_by = NULL, approved_at = NULL,
+                    updated_at = NOW()
+                WHERE meeting_id = %s AND label = %s
+                """,
+                (meeting_uuid, label),
+            )
+            result["reset"].append(label)
+            result["back_to_draft"] = True
+            continue
+        mapping.speaker_name = display_name
+        mapping.politician_id = pol_id
+        mapping.politician_slug = pol_slug
+        mapping.local_slug = local_slug
+        mapping.speaker_status = speaker_status
+        mapping.id_method = "human_review"
+        mapping.confidence = 1.0
+        mapping.needs_review = False
+        for seg in meeting.segments:
+            if seg.speaker_label == label:
+                seg.speaker_name = display_name
+        result["applied"].append(label)
+    return result

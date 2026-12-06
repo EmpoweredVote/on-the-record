@@ -1281,18 +1281,24 @@ def _upload_review_files_for(
     directory = meeting_dir or (config.MEETINGS_DIR / meeting.meeting_id)
     if not Path(directory).is_dir():
         print(f"  WARNING: no meeting directory for {meeting.meeting_id}; review files not uploaded")
-        return
-    try:
-        uploaded = review_cloud.upload_review_files(Path(directory), meeting_uuid)
-        ok = True
-        print(f"  Uploaded {len(uploaded)} review file(s) for {meeting.meeting_id}")
-    except review_cloud.ReviewUploadError as exc:
         ok = False
-        print(f"  WARNING: review files NOT uploaded for {meeting.meeting_id}: {exc}")
+    else:
+        ok = _upload_review_dir(review_cloud, meeting, Path(directory), meeting_uuid)
     try:
         _record_review_files_uploaded(db_url, meeting_uuid, ok)
     except psycopg2.Error as exc:
         print(f"  WARNING: could not record review_files_uploaded for {meeting.meeting_id}: {exc}")
+
+
+def _upload_review_dir(review_cloud, meeting: Meeting, directory: Path, meeting_uuid: str) -> bool:
+    try:
+        uploaded = review_cloud.upload_review_files(directory, meeting_uuid)
+        ok = bool(uploaded)
+        print(f"  Uploaded {len(uploaded)} review file(s) for {meeting.meeting_id}")
+        return ok
+    except review_cloud.ReviewUploadError as exc:
+        print(f"  WARNING: review files NOT uploaded for {meeting.meeting_id}: {exc}")
+        return False
 
 
 def publish_meeting(
@@ -1350,6 +1356,14 @@ def publish_meeting(
         with conn:
             with conn.cursor() as cur:
                 meeting_uuid = _upsert_meeting(cur, meeting, body_slug, status=status)
+                from . import review_cloud
+                overlay = review_cloud.apply_approved_reviews(cur, meeting, meeting_uuid)
+                if overlay["back_to_draft"]:
+                    print(f"  Approved review(s) no longer match the transcript ({', '.join(overlay['reset'])}); publishing as draft")
+                    cur.execute(
+                        "UPDATE meetings.meetings SET status = 'draft' WHERE id = %s",
+                        (meeting_uuid,),
+                    )
                 _upsert_event_orgs(cur, meeting.meeting_id, meeting.event_orgs)
                 _upsert_local_people(cur, meeting)
                 label_to_uuid = _upsert_speakers(cur, meeting, meeting_uuid)

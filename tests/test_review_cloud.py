@@ -129,3 +129,196 @@ def test_publish_meeting_records_false_on_upload_error(monkeypatch, tmp_path, ca
     assert result.meeting_id == "m1"
     assert recorded == [("muid", False)]
     assert "m1" in capsys.readouterr().out
+
+
+# ---- apply_approved_reviews (Task 9) ----
+
+_REVIEW_COLS = (
+    "label", "status", "speaker_status", "display_name",
+    "politician_id", "politician_slug", "local_slug",
+)
+
+
+class _FakeCur:
+    def __init__(self, rows=None, select_error=None):
+        self.rows = rows or []
+        self.select_error = select_error
+        self.calls = []
+
+    def execute(self, sql, params=None):
+        self.calls.append((" ".join(sql.split()), params))
+        if "FROM meetings.speaker_reviews" in sql and self.select_error:
+            raise self.select_error
+
+    def fetchall(self):
+        return self.rows
+
+
+def _meeting_with(label="SPEAKER_00", name="Local Name"):
+    from src.models import Meeting, Segment, SpeakerMapping
+
+    m = Meeting(meeting_id="m1", city="X", date="2026-04-01")
+    m.speakers = {label: SpeakerMapping(speaker_label=label, speaker_name=name,
+                                        confidence=0.4, id_method="llm", needs_review=True)}
+    m.segments = [Segment(segment_id=1, start_time=0, end_time=1, speaker_label=label,
+                          text="hi", speaker_name=name)]
+    return m
+
+
+def test_approved_name_survives_a_different_local_name():
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with()
+    cur = _FakeCur([("SPEAKER_00", "approved", None, "Web Name", "pid-1", "web-name", "web-local")])
+
+    out = apply_approved_reviews(cur, m, "uuid-1")
+
+    sp = m.speakers["SPEAKER_00"]
+    assert (sp.speaker_name, sp.politician_id, sp.politician_slug, sp.local_slug) == (
+        "Web Name", "pid-1", "web-name", "web-local")
+    assert sp.id_method == "human_review" and sp.confidence == 1.0 and sp.needs_review is False
+    assert sp.speaker_status is None
+    assert m.segments[0].speaker_name == "Web Name"
+    assert out == {"applied": ["SPEAKER_00"], "reset": [], "back_to_draft": False}
+
+
+def test_approved_non_speaker_status_is_applied():
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with()
+    cur = _FakeCur([("SPEAKER_00", "approved", "non_speaker", None, None, None, None)])
+    apply_approved_reviews(cur, m, "uuid-1")
+    assert m.speakers["SPEAKER_00"].speaker_status == "non_speaker"
+    assert m.speakers["SPEAKER_00"].politician_id is None
+
+
+def test_proposed_review_is_not_applied():
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with()
+    cur = _FakeCur([("SPEAKER_00", "proposed", None, "Nope", None, None, None)])
+    out = apply_approved_reviews(cur, m, "uuid-1")
+    assert m.speakers["SPEAKER_00"].speaker_name == "Local Name"
+    assert out == {"applied": [], "reset": [], "back_to_draft": False}
+
+
+def test_vanished_label_resets_to_proposed_and_forces_draft():
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with(label="SPEAKER_01")
+    cur = _FakeCur([("SPEAKER_00", "approved", None, "Gone", None, None, None)])
+
+    out = apply_approved_reviews(cur, m, "uuid-1")
+
+    assert out == {"applied": [], "reset": ["SPEAKER_00"], "back_to_draft": True}
+    updates = [c for c in cur.calls if c[0].startswith("UPDATE meetings.speaker_reviews")]
+    assert len(updates) == 1
+    assert "'proposed'" in updates[0][0] or "proposed" in str(updates[0][1])
+    assert "uuid-1" in updates[0][1] and "SPEAKER_00" in updates[0][1]
+    assert m.speakers["SPEAKER_01"].speaker_name == "Local Name"
+
+
+def test_no_reviews_leaves_meeting_unchanged():
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with()
+    out = apply_approved_reviews(_FakeCur([]), m, "uuid-1")
+    assert out == {"applied": [], "reset": [], "back_to_draft": False}
+    assert m.speakers["SPEAKER_00"].speaker_name == "Local Name"
+
+
+def test_missing_table_is_treated_as_no_reviews_and_rolls_back_savepoint():
+    import psycopg2.errors
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with()
+    cur = _FakeCur(select_error=psycopg2.errors.UndefinedTable("no relation"))
+
+    out = apply_approved_reviews(cur, m, "uuid-1")
+
+    assert out == {"applied": [], "reset": [], "back_to_draft": False}
+    sqls = [c[0] for c in cur.calls]
+    assert sqls[0].startswith("SAVEPOINT")
+    assert any(s.startswith("ROLLBACK TO SAVEPOINT") for s in sqls)
+    assert m.speakers["SPEAKER_00"].speaker_name == "Local Name"
+
+
+def _publish_with(monkeypatch, tmp_path, review_result):
+    import src.publish as publish
+    from src import config, review_cloud
+    from src.models import Meeting
+    from tests.test_publish import _stub_publish_db
+
+    _stub_publish_db(monkeypatch, publish)
+    monkeypatch.setattr(config, "MEETINGS_DIR", tmp_path)
+    monkeypatch.setattr(review_cloud, "apply_approved_reviews",
+                        lambda cur, m, uid: review_result)
+    executed = []
+
+    def spy(self, sql, params=None):
+        executed.append((" ".join(sql.split()), params))
+    # _stub_publish_db's cursor swallows execute; wrap connect to record
+    orig_connect = publish.psycopg2.connect
+
+    def connect(*a, **k):
+        conn = orig_connect(*a, **k)
+        cur_factory = conn.cursor
+
+        class _Rec:
+            def __init__(s, c): s.c = c
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def execute(s, sql, params=None): executed.append((" ".join(sql.split()), params))
+            def fetchone(s): return s.c.fetchone()
+            def fetchall(s): return s.c.fetchall()
+        conn.cursor = lambda: _Rec(cur_factory())
+        return conn
+    monkeypatch.setattr(publish.psycopg2, "connect", connect)
+    monkeypatch.setattr(publish, "_upload_review_files_for", lambda *a, **k: None)
+    publish.publish_meeting(Meeting(meeting_id="m1", city="X", date="2026-04-01"), None)
+    return executed
+
+
+def test_publish_sets_draft_when_reviews_reset(monkeypatch, tmp_path):
+    executed = _publish_with(monkeypatch, tmp_path,
+                             {"applied": [], "reset": ["S0"], "back_to_draft": True})
+    drafts = [e for e in executed if "SET status = 'draft'" in e[0]]
+    assert len(drafts) == 1 and drafts[0][1] == ("muid",)
+
+
+def test_publish_does_not_set_draft_otherwise(monkeypatch, tmp_path):
+    executed = _publish_with(monkeypatch, tmp_path,
+                             {"applied": [], "reset": [], "back_to_draft": False})
+    assert not [e for e in executed if "SET status = 'draft'" in e[0]]
+
+
+def test_empty_upload_records_false(monkeypatch, tmp_path):
+    import src.publish as publish
+    from src import config
+    from src.models import Meeting
+
+    monkeypatch.setattr(config, "MEETINGS_DIR", tmp_path)
+    (tmp_path / "m1").mkdir()
+    monkeypatch.setattr(review_cloud, "upload_review_files", MagicMock(return_value=[]))
+    recorded = []
+    monkeypatch.setattr(publish, "_record_review_files_uploaded",
+                        lambda db_url, uuid, ok: recorded.append((uuid, ok)))
+
+    publish._upload_review_files_for("db", Meeting(meeting_id="m1", city="X", date="2026-04-01"), "muid", None)
+
+    assert recorded == [("muid", False)]
+
+
+def test_missing_meeting_dir_records_false(monkeypatch, tmp_path):
+    import src.publish as publish
+    from src import config
+    from src.models import Meeting
+
+    monkeypatch.setattr(config, "MEETINGS_DIR", tmp_path)
+    recorded = []
+    monkeypatch.setattr(publish, "_record_review_files_uploaded",
+                        lambda db_url, uuid, ok: recorded.append((uuid, ok)))
+
+    publish._upload_review_files_for("db", Meeting(meeting_id="m1", city="X", date="2026-04-01"), "muid", None)
+
+    assert recorded == [("muid", False)]
