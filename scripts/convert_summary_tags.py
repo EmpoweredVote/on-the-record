@@ -30,7 +30,8 @@ import os
 import re
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
@@ -54,9 +55,8 @@ def _usable_names(names_by_label: dict[str, str | None]) -> dict[str, list[str]]
     """name -> labels claiming it, placeholders and blanks dropped."""
     claims: dict[str, list[str]] = defaultdict(list)
     for label, name in names_by_label.items():
-        name = (name or "").strip()
-        if not name or name.lower() in PLACEHOLDER_NAMES:
-            continue
+        if not name or name != name.strip() or name.lower() in PLACEHOLDER_NAMES:
+            continue  # blank, whitespace-padded (resolvers do not trim) or placeholder
         claims[name].append(label)
     return claims
 
@@ -74,24 +74,32 @@ def _tag_regex(names_by_label: dict[str, str | None]):
     return re.compile(r"(?<!\w)(" + "|".join(parts) + r")(?!\w)"), unique
 
 
+def _tag_counted(text: str, names_by_label: dict[str, str | None]):
+    """tag_text plus a Counter of what was inserted, keyed by name or raw label."""
+    counts: Counter = Counter()
+    if not text:
+        return text, counts
+    rx, unique = _tag_regex(names_by_label)
+
+    def repl(m: re.Match) -> str:
+        tok = m.group(1)
+        counts[tok] += 1
+        return f"[[{unique.get(tok, tok)}]]"
+
+    out = "".join(
+        part if i % 2 else rx.sub(repl, part)
+        for i, part in enumerate(_TAG_SPLIT_RE.split(text))
+    )
+    return out, counts
+
+
 def tag_text(text: str, names_by_label: dict[str, str | None]) -> str:
     """Replace whole-word names and raw SPEAKER_nn labels with [[LABEL]].
 
     Possessives ("Jane Doe's") keep their suffix. Existing [[...]] tags and
     ambiguous or placeholder names are left untouched.
     """
-    if not text:
-        return text
-    rx, unique = _tag_regex(names_by_label)
-
-    def repl(m: re.Match) -> str:
-        tok = m.group(1)
-        return f"[[{unique.get(tok, tok)}]]"
-
-    return "".join(
-        part if i % 2 else rx.sub(repl, part)
-        for i, part in enumerate(_TAG_SPLIT_RE.split(text))
-    )
+    return _tag_counted(text, names_by_label)[0]
 
 
 def vague_mentions(text: str) -> list[str]:
@@ -114,19 +122,41 @@ def _map_prose(value, fn):
     return value
 
 
-def convert_summary(summary: dict, names_by_label: dict[str, str | None]):
-    """Return (new_summary, vague_mentions, ambiguous_names_in_prose).
+@dataclass
+class Conversion:
+    summary: dict
+    vague: list[str] = field(default_factory=list)
+    ambiguous: list[str] = field(default_factory=list)
+    skipped_names: list[str] = field(default_factory=list)
+    replacements: Counter = field(default_factory=Counter)
+    single_word_names: list[str] = field(default_factory=list)
+    raw_labels: dict[str, str] = field(default_factory=dict)
+
+
+def _raw_label_outcome(label: str, names_by_label: dict[str, str | None]) -> str:
+    if label not in names_by_label:
+        return "no_row"
+    name = names_by_label[label]
+    if not name or not name.strip():
+        return "empty_name"
+    return f"named:{name}"
+
+
+def convert_summary(summary: dict, names_by_label: dict[str, str | None]) -> Conversion:
+    """Convert prose and describe every change that alters public text.
 
     Converts executive_summary, key_decisions, highlights, and each section's
     title and content. Everything else, and roll_call/vote sections, is kept.
     """
     new = copy.deepcopy(summary)
-    prose_after: list[str] = []
     prose_before: list[str] = []
+    prose_after: list[str] = []
+    counts: Counter = Counter()
 
     def conv(s: str) -> str:
         prose_before.append(s)
-        out = tag_text(s, names_by_label)
+        out, c = _tag_counted(s, names_by_label)
+        counts.update(c)
         prose_after.append(out)
         return out
 
@@ -140,12 +170,27 @@ def convert_summary(summary: dict, names_by_label: dict[str, str | None]):
             if key in sec:
                 sec[key] = _map_prose(sec[key], conv)
 
-    joined_after = "\n".join(prose_after)
-    vague = vague_mentions(joined_after)
     outside = _TAG_SPLIT_RE.sub(" ", "\n".join(prose_before))
-    amb = [n for n in ambiguous_names(names_by_label)
-           if re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", outside)]
-    return new, vague, amb
+
+    def present(n: str) -> bool:
+        return bool(re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", outside))
+
+    raw = {t: _raw_label_outcome(t, names_by_label) for t in counts if re.fullmatch(_RAW_LABEL, t)}
+    padded = sorted({n.strip() for n in names_by_label.values()
+                     if n and n.strip() and n != n.strip() and present(n.strip())})
+    return Conversion(
+        summary=new,
+        vague=vague_mentions("\n".join(prose_after)),
+        ambiguous=[n for n in ambiguous_names(names_by_label) if present(n)],
+        skipped_names=padded,
+        replacements=counts,
+        single_word_names=sorted(t for t in counts if t not in raw and " " not in t),
+        raw_labels=raw,
+    )
+
+
+REPORT_COLUMNS = ["slug", "replacements", "single_word_names", "raw_labels",
+                  "skipped_names", "vague_mentions", "ambiguous_names"]
 
 
 def run(conn, apply: bool, report_path: Path) -> dict:
@@ -169,14 +214,12 @@ def run(conn, apply: bool, report_path: Path) -> dict:
         if not isinstance(summary, dict):
             continue
         stats["scanned"] += 1
-        new, vague, amb = convert_summary(summary, names.get(str(meeting_id), {}))
-        if vague:
+        conv = convert_summary(summary, names.get(str(meeting_id), {}))
+        new = conv.summary
+        if conv.vague:
             stats["vague"] += 1
-        if amb:
+        if conv.ambiguous:
             stats["ambiguous"] += 1
-        if vague or amb:
-            report_rows.append({"slug": slug, "vague_mentions": "; ".join(vague),
-                                "ambiguous_names": "; ".join(amb)})
         if new != summary:
             stats["changed"] += 1
             if apply:
@@ -185,9 +228,20 @@ def run(conn, apply: bool, report_path: Path) -> dict:
                     with conn.cursor() as cur:
                         cur.execute("UPDATE meetings.meetings SET summary = %s WHERE id = %s",
                                     (Json(new), meeting_id))
+        row = {
+            "slug": slug,
+            "replacements": "; ".join(f"{k}:{v}" for k, v in sorted(conv.replacements.items())),
+            "single_word_names": "; ".join(conv.single_word_names),
+            "raw_labels": "; ".join(f"{k}={v}" for k, v in sorted(conv.raw_labels.items())),
+            "skipped_names": "; ".join(conv.skipped_names),
+            "vague_mentions": "; ".join(conv.vague),
+            "ambiguous_names": "; ".join(conv.ambiguous),
+        }
+        if any(v for k, v in row.items() if k != "slug"):
+            report_rows.append(row)
 
     with open(report_path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["slug", "vague_mentions", "ambiguous_names"])
+        w = csv.DictWriter(f, fieldnames=REPORT_COLUMNS)
         w.writeheader()
         w.writerows(report_rows)
     return stats

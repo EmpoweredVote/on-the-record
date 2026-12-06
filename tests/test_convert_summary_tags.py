@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import pathlib
+import sys
 
 from src.summarize import resolve_speaker_tags
 
@@ -14,6 +15,7 @@ _spec = importlib.util.spec_from_file_location(
     "convert_summary_tags",
     pathlib.Path(__file__).resolve().parent.parent / "scripts" / "convert_summary_tags.py")
 mod = importlib.util.module_from_spec(_spec)
+sys.modules["convert_summary_tags"] = mod  # dataclasses need the module registered
 _spec.loader.exec_module(mod)
 
 NAMES = {"SPEAKER_01": "Jane Doe", "SPEAKER_02": "Ann", "SPEAKER_03": "Bob Roe"}
@@ -87,7 +89,8 @@ def test_convert_summary_prose_only():
         "model": "Jane Doe-model",
         "generated_at": "2026-01-01",
     }
-    new, vague, amb = mod.convert_summary(summary, NAMES)
+    conv = mod.convert_summary(summary, NAMES)
+    new, vague, amb = conv.summary, conv.vague, conv.ambiguous
     assert new["executive_summary"] == "[[SPEAKER_01]] led."
     assert new["key_decisions"] == ["[[SPEAKER_03]] moved."]
     assert new["highlights"] == ["[[SPEAKER_02]] spoke."]
@@ -103,7 +106,8 @@ def test_convert_summary_prose_only():
 
 def test_convert_summary_reports_ambiguous_present_in_prose():
     names = {"SPEAKER_01": "Jane Doe", "SPEAKER_02": "Jane Doe"}
-    new, vague, amb = mod.convert_summary({"executive_summary": "Jane Doe and an unknown speaker"}, names)
+    conv = mod.convert_summary({"executive_summary": "Jane Doe and an unknown speaker"}, names)
+    new, vague, amb = conv.summary, conv.vague, conv.ambiguous
     assert new["executive_summary"] == "Jane Doe and an unknown speaker"
     assert amb == ["Jane Doe"] and vague == ["unknown speaker"]
 
@@ -167,9 +171,9 @@ def test_dry_run_is_readonly_and_writes_nothing(tmp_path):
     assert conn.session.get("readonly") is True
     assert not any(sql.lstrip().upper().startswith("UPDATE") for sql, _ in conn.executed)
     assert stats == {"scanned": 2, "changed": 1, "vague": 1, "ambiguous": 0}
-    rows = list(csv.DictReader(report.open()))
-    assert [r["slug"] for r in rows] == ["m-two"]
-    assert rows[0]["vague_mentions"] == "unidentified speaker"
+    rows = {r["slug"]: r for r in csv.DictReader(report.open())}
+    assert rows["m-two"]["vague_mentions"] == "unidentified speaker"
+    assert rows["m-one"]["replacements"] == "Jane Doe:1"  # every change is listed
 
 
 def test_apply_updates_only_changed_meetings(tmp_path):
@@ -179,3 +183,45 @@ def test_apply_updates_only_changed_meetings(tmp_path):
     assert len(updates) == 1
     assert updates[0][1][1] == "id-1"
     assert not conn.session or not conn.session.get("readonly")
+
+
+def test_raw_label_outcomes_reported():
+    names = {"SPEAKER_01": "Jane Doe", "SPEAKER_02": None, "SPEAKER_03": "  "}
+    text = "SPEAKER_01, SPEAKER_02, SPEAKER_03 and SPEAKER_09 spoke."
+    conv = mod.convert_summary({"executive_summary": text}, names)
+    assert conv.raw_labels == {
+        "SPEAKER_01": "named:Jane Doe", "SPEAKER_02": "empty_name",
+        "SPEAKER_03": "empty_name", "SPEAKER_09": "no_row"}
+    assert conv.summary["executive_summary"].count("[[") == 4
+
+
+def test_whitespace_padded_name_skipped_and_reported():
+    names = {"SPEAKER_01": "Jane Doe "}
+    conv = mod.convert_summary({"executive_summary": "Jane Doe spoke."}, names)
+    assert conv.summary["executive_summary"] == "Jane Doe spoke."
+    assert conv.skipped_names == ["Jane Doe"]
+
+
+def test_replacements_and_single_word_names():
+    conv = mod.convert_summary(
+        {"executive_summary": "Jane Doe, Ann, Jane Doe and SPEAKER_07."}, NAMES)
+    assert conv.replacements == {"Jane Doe": 2, "Ann": 1, "SPEAKER_07": 1}
+    assert conv.single_word_names == ["Ann"]
+
+
+def test_report_csv_has_new_columns(tmp_path):
+    conn = FakeConn()
+    conn.meetings = [("id-1", "m-one", {"executive_summary": "Jane Doe and SPEAKER_09"})]
+    conn.speakers = [("id-1", "SPEAKER_01", "Jane Doe")]
+    report = tmp_path / "r.csv"
+    mod.run(conn, apply=False, report_path=report)
+    row = next(csv.DictReader(report.open()))
+    assert row["raw_labels"] == "SPEAKER_09=no_row"
+    assert row["replacements"] == "Jane Doe:1; SPEAKER_09:1"
+
+
+def test_apply_commits_once_per_changed_meeting(tmp_path):
+    conn = FakeConn()
+    mod.run(conn, apply=True, report_path=tmp_path / "r.csv")
+    # one commit after the read, plus one per changed meeting (1 changed)
+    assert conn.commits == 2
