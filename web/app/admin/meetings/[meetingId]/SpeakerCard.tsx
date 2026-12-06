@@ -10,7 +10,7 @@ import type {
   LocalPersonHit, PoliticianHit, ReviewSpeaker, SpeakerReview, SpeakerStatus,
 } from "@/lib/reviewTypes";
 import {
-  acceptSuggestionFlow, clipStart, clipsToShow, mergeFlow, shouldSearch,
+  acceptSuggestionFlow, clipStart, clipsToShow, learnVoiceChecked, mergeFlow, shouldSearch,
   searchFailed, showLearnToggle, shownName, statusChip,
 } from "@/lib/speakerCard";
 
@@ -238,7 +238,7 @@ export default function SpeakerCard({
         <label className="speakerCardLearn">
           <input
             type="checkbox"
-            checked={speaker.review?.learnVoice ?? false}
+            checked={learnVoiceChecked(speaker)}
             disabled={busy}
             onChange={(e) => run(() => setLearn(meetingId, label, e.target.checked))}
           />{" "}

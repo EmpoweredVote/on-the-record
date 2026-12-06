@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   acceptSuggestionFlow, clipStart, clipsToShow, mergeFlow, mergeNeedsConfirm,
-  nextActionForApprove, searchFailed, shouldSearch, showLearnToggle, statusChip,
+  learnVoiceChecked, nextActionForApprove, searchFailed, shouldSearch, showLearnToggle, statusChip,
 } from "./speakerCard";
 import type { ReviewSpeaker, SpeakerReview } from "./reviewTypes";
 
@@ -74,7 +74,8 @@ describe("speaker card logic", () => {
 
   it("status chip reflects review state", () => {
     expect(statusChip(speaker())).toBe("unreviewed");
-    expect(statusChip(speaker({ review: review({ status: "proposed", proposedBy: "Sam" }) }))).toBe("proposed by Sam");
+    // proposedBy is an account id, never shown.
+    expect(statusChip(speaker({ review: review({ status: "proposed", proposedBy: "3f1c0e7a-uuid" }) }))).toBe("proposed");
     expect(statusChip(speaker({ review: review({ status: "proposed" }) }))).toBe("proposed");
     expect(statusChip(speaker({ review: review({ status: "approved" }) }))).toBe("approved");
   });
@@ -111,5 +112,15 @@ describe("speaker card logic", () => {
   it("search needs two characters", () => {
     expect(shouldSearch(" a ")).toBe(false);
     expect(shouldSearch("ab")).toBe(true);
+  });
+});
+
+describe("learnVoiceChecked", () => {
+  it("is checked when no review row exists yet (the database default is true)", () => {
+    expect(learnVoiceChecked(speaker())).toBe(true);
+  });
+  it("follows the review row once one exists", () => {
+    expect(learnVoiceChecked(speaker({ review: review({ learnVoice: false }) }))).toBe(false);
+    expect(learnVoiceChecked(speaker({ review: review({ learnVoice: true }) }))).toBe(true);
   });
 });

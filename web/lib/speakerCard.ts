@@ -17,8 +17,12 @@ export function statusChip(s: ReviewSpeaker): string {
   const r = s.review;
   if (!r || r.status === "unreviewed") return "unreviewed";
   if (r.status === "approved") return "approved";
-  return r.proposedBy ? `proposed by ${r.proposedBy}` : "proposed";
+  // proposedBy is an account id, not a readable name, so it is not shown.
+  return "proposed";
 }
+
+/** "Learn this voice" state: a speaker with no review row yet gets the database default (true). */
+export const learnVoiceChecked = (s: ReviewSpeaker): boolean => s.review?.learnVoice ?? true;
 
 /** Name to show: the reviewer's pick if there is one, else what the transcript already has. */
 export const shownName = (s: ReviewSpeaker): string | null =>
