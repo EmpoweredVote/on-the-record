@@ -1273,9 +1273,15 @@ def _record_review_files_uploaded(db_url: str, meeting_uuid: str, ok: bool) -> N
 
 
 def _upload_review_files_for(
-    db_url: str, meeting: Meeting, meeting_uuid: str, meeting_dir: Optional[Path]
+    db_url: str, meeting: Meeting, meeting_uuid: str, meeting_dir: Optional[Path],
+    cloud_merged: bool = False,
 ) -> None:
-    """Upload review files after the DB commit; never fails the publish."""
+    """Upload review files after the DB commit; never fails the publish.
+
+    ``cloud_merged``: an admin has applied a merge on the web for this meeting, so the
+    bucket's diarization.json / embeddings.json already reflect it and the local
+    (unmerged) copies must not overwrite them.
+    """
     from . import config, review_cloud
 
     directory = meeting_dir or (config.MEETINGS_DIR / meeting.meeting_id)
@@ -1283,18 +1289,32 @@ def _upload_review_files_for(
         print(f"  WARNING: no meeting directory for {meeting.meeting_id}; review files not uploaded")
         ok = False
     else:
-        ok = _upload_review_dir(review_cloud, meeting, Path(directory), meeting_uuid)
+        ok = _upload_review_dir(review_cloud, meeting, Path(directory), meeting_uuid,
+                                cloud_merged=cloud_merged)
     try:
         _record_review_files_uploaded(db_url, meeting_uuid, ok)
     except psycopg2.Error as exc:
         print(f"  WARNING: could not record review_files_uploaded for {meeting.meeting_id}: {exc}")
 
 
-def _upload_review_dir(review_cloud, meeting: Meeting, directory: Path, meeting_uuid: str) -> bool:
+_CLOUD_AUTHORITATIVE_FILES = ("diarization.json", "embeddings.json")
+
+
+def _upload_review_dir(review_cloud, meeting: Meeting, directory: Path, meeting_uuid: str,
+                       cloud_merged: bool = False) -> bool:
+    skip = _CLOUD_AUTHORITATIVE_FILES if cloud_merged else ()
+    if skip:
+        print(f"  {meeting.meeting_id} has merges applied on the web; keeping the cloud "
+              f"{' and '.join(skip)} (local copies are unmerged)")
     try:
-        uploaded = review_cloud.upload_review_files(directory, meeting_uuid)
-        ok = bool(uploaded)
+        uploaded = review_cloud.upload_review_files(directory, meeting_uuid, skip=skip)
+        # With web merges on record the cloud already holds the authoritative files.
+        ok = bool(uploaded) or cloud_merged
         print(f"  Uploaded {len(uploaded)} review file(s) for {meeting.meeting_id}")
+        audio = directory / review_cloud.AUDIO_NAME
+        if (meeting.audio_source or "").startswith("/") and audio.is_file():
+            review_cloud.upload_review_audio(audio, meeting_uuid)
+            print(f"  Uploaded {review_cloud.AUDIO_NAME} for {meeting.meeting_id}")
         return ok
     except review_cloud.ReviewUploadError as exc:
         print(f"  WARNING: review files NOT uploaded for {meeting.meeting_id}: {exc}")
@@ -1360,6 +1380,10 @@ def publish_meeting(
             with conn.cursor() as cur:
                 meeting_uuid = _upsert_meeting(cur, meeting, body_slug, status=status)
                 from . import review_cloud
+                # Web merges first: approved reviews are keyed by the surviving labels.
+                replay = review_cloud.replay_applied_merges(cur, meeting, meeting_uuid)
+                if replay["replayed"]:
+                    print(f"  Replayed {len(replay['replayed'])} merge(s) applied on the web")
                 overlay = review_cloud.apply_approved_reviews(cur, meeting, meeting_uuid)
                 if overlay["back_to_draft"]:
                     print(f"  Approved review(s) no longer match the transcript ({', '.join(overlay['reset'])}); publishing as draft")
@@ -1418,7 +1442,8 @@ def publish_meeting(
         # code bug and must surface, not hide behind this best-effort log.
         print(f"  (name-suggestion override log skipped: {type(exc).__name__}: {exc})")
 
-    _upload_review_files_for(db_url, meeting, meeting_uuid, meeting_dir)
+    _upload_review_files_for(db_url, meeting, meeting_uuid, meeting_dir,
+                             cloud_merged=bool(replay["merges"]))
 
     return PublishResult(
         meeting_id=meeting.meeting_id,

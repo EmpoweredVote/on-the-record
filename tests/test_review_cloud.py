@@ -140,17 +140,33 @@ _REVIEW_COLS = (
 
 
 class _FakeCur:
-    def __init__(self, rows=None, select_error=None):
+    """rows: speaker_reviews rows; speaker_rows: human_review meetings.speakers rows
+    (label, name, pol_id, pol_slug, local_slug); merge_rows: applied pending_merges."""
+
+    def __init__(self, rows=None, select_error=None, speaker_rows=None, merge_rows=None,
+                 merge_error=None):
         self.rows = rows or []
         self.select_error = select_error
+        self.speaker_rows = speaker_rows or []
+        self.merge_rows = merge_rows or []
+        self.merge_error = merge_error
         self.calls = []
+        self._last = ""
 
     def execute(self, sql, params=None):
         self.calls.append((" ".join(sql.split()), params))
+        self._last = sql
         if "FROM meetings.speaker_reviews" in sql and self.select_error:
             raise self.select_error
+        if "FROM meetings.pending_merges" in sql and self.merge_error:
+            raise self.merge_error
 
     def fetchall(self):
+        if "FROM meetings.speakers" in self._last:
+            labels = self.calls[-1][1][1]
+            return [r for r in self.speaker_rows if r[0] in labels]
+        if "FROM meetings.pending_merges" in self._last:
+            return self.merge_rows
         return self.rows
 
 
@@ -405,3 +421,216 @@ def test_overlay_that_fixes_duplicate_name_is_published(monkeypatch, tmp_path):
     publish, m = _publish_dup_case(monkeypatch, tmp_path, rows,
                                    {"SPEAKER_00": "Jane Doe", "SPEAKER_01": "Jane Doe"})
     assert publish.publish_meeting(m, None).meeting_id == "m1"
+
+
+# ---- final-review fixes: marked identity (F2), unapproved edits (F6), merge replay (F3/F13) ----
+
+def test_approved_mark_clears_every_identity_link():
+    from src.review_cloud import apply_approved_reviews
+
+    for status in ("unidentified", "non_speaker"):
+        m = _meeting_with()
+        sp = m.speakers["SPEAKER_00"]
+        sp.politician_id, sp.politician_slug, sp.local_slug, sp.local_role = "p", "s", "l", "staff"
+        cur = _FakeCur([("SPEAKER_00", "approved", status, "Stale", "pid", "slug", "loc")])
+        apply_approved_reviews(cur, m, "uuid-1")
+        assert (sp.speaker_name, sp.politician_id, sp.politician_slug, sp.local_slug,
+                sp.local_role, sp.speaker_status) == (None, None, None, None, None, status)
+        assert m.segments[0].speaker_name is None
+
+
+def test_unapproved_review_keeps_last_approved_db_identity():
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with(name="Local Rerun Name")
+    cur = _FakeCur(
+        [("SPEAKER_00", "proposed", None, "Pending Edit", None, None, None)],
+        speaker_rows=[("SPEAKER_00", "Approved Name", "pid-9", "approved-slug", None)],
+    )
+    out = apply_approved_reviews(cur, m, "uuid-1")
+    sp = m.speakers["SPEAKER_00"]
+    assert (sp.speaker_name, sp.politician_id, sp.politician_slug, sp.local_slug) == (
+        "Approved Name", "pid-9", "approved-slug", None)
+    assert sp.id_method == "human_review" and sp.confidence == 1.0
+    assert m.segments[0].speaker_name == "Approved Name"
+    assert out["applied"] == []
+    sql, params = next(c for c in cur.calls if "FROM meetings.speakers" in c[0])
+    assert "id_method = 'human_review'" in sql and params == ("uuid-1", ["SPEAKER_00"])
+
+
+def test_unapproved_review_without_a_human_review_row_keeps_local_identity():
+    from src.review_cloud import apply_approved_reviews
+
+    m = _meeting_with(name="Local Name")
+    cur = _FakeCur([("SPEAKER_00", "proposed", None, "Pending", None, None, None)])
+    apply_approved_reviews(cur, m, "uuid-1")
+    assert m.speakers["SPEAKER_00"].speaker_name == "Local Name"
+    assert m.speakers["SPEAKER_00"].id_method == "llm"
+
+
+def _two_speaker_meeting(names=("Target", "Source")):
+    from src.models import Meeting, Segment, SpeakerMapping
+
+    m = Meeting(meeting_id="m1", city="X", date="2026-04-01")
+    labels = ("SPEAKER_00", "SPEAKER_01", "SPEAKER_02")
+    m.speakers = {
+        lab: SpeakerMapping(speaker_label=lab, speaker_name=(names + (None,))[i])
+        for i, lab in enumerate(labels)
+    }
+    m.segments = [Segment(segment_id=i, start_time=i, end_time=i + 1, speaker_label=lab,
+                          text="x", speaker_name=m.speakers[lab].speaker_name)
+                  for i, lab in enumerate(labels)]
+    return m
+
+
+def test_replay_relabels_source_into_target_and_drops_source():
+    from src.review_cloud import replay_applied_merges
+
+    m = _two_speaker_meeting()
+    cur = _FakeCur(merge_rows=[("SPEAKER_01", "SPEAKER_00")])
+    out = replay_applied_merges(cur, m, "uuid-1")
+    assert out == {"merges": 1, "replayed": [("SPEAKER_01", "SPEAKER_00")], "skipped": []}
+    assert "SPEAKER_01" not in m.speakers
+    assert [s.speaker_label for s in m.segments] == ["SPEAKER_00", "SPEAKER_00", "SPEAKER_02"]
+    assert m.speakers["SPEAKER_00"].speaker_name == "Target"  # named target keeps its name
+    sql = next(c[0] for c in cur.calls if "FROM meetings.pending_merges" in c[0])
+    assert "applied_at IS NOT NULL" in sql and "ORDER BY applied_at" in sql
+
+
+def test_replay_follows_chains_and_skips_gone_labels():
+    from src.review_cloud import replay_applied_merges
+
+    m = _two_speaker_meeting()
+    cur = _FakeCur(merge_rows=[("SPEAKER_01", "SPEAKER_02"), ("SPEAKER_02", "SPEAKER_00"),
+                               ("SPEAKER_01", "SPEAKER_00"), ("GONE", "SPEAKER_00")])
+    out = replay_applied_merges(cur, m, "uuid-1")
+    assert out["replayed"] == [("SPEAKER_01", "SPEAKER_02"), ("SPEAKER_02", "SPEAKER_00")]
+    assert out["skipped"] == ["SPEAKER_01", "GONE"]
+    assert list(m.speakers) == ["SPEAKER_00"]
+    assert {s.speaker_label for s in m.segments} == {"SPEAKER_00"}
+
+
+def test_replay_unnamed_target_adopts_source_name_and_links():
+    from src.review_cloud import replay_applied_merges
+
+    m = _two_speaker_meeting(names=(None, "Jane Doe"))
+    src = m.speakers["SPEAKER_01"]
+    src.politician_id, src.politician_slug, src.local_slug = "pid-1", "jane-doe", None
+    replay_applied_merges(_FakeCur(merge_rows=[("SPEAKER_01", "SPEAKER_00")]), m, "uuid-1")
+    tgt = m.speakers["SPEAKER_00"]
+    assert (tgt.speaker_name, tgt.politician_id, tgt.politician_slug) == ("Jane Doe", "pid-1", "jane-doe")
+    assert all(s.speaker_name == "Jane Doe" for s in m.segments if s.speaker_label == "SPEAKER_00")
+
+
+def test_replay_named_target_keeps_its_links():
+    from src.review_cloud import replay_applied_merges
+
+    m = _two_speaker_meeting()
+    m.speakers["SPEAKER_00"].politician_slug = "target-slug"
+    m.speakers["SPEAKER_01"].politician_slug = "source-slug"
+    replay_applied_merges(_FakeCur(merge_rows=[("SPEAKER_01", "SPEAKER_00")]), m, "uuid-1")
+    assert m.speakers["SPEAKER_00"].politician_slug == "target-slug"
+
+
+def test_replay_missing_table_means_no_merges():
+    import psycopg2.errors
+    from src.review_cloud import replay_applied_merges
+
+    m = _two_speaker_meeting()
+    cur = _FakeCur(merge_error=psycopg2.errors.UndefinedTable("no relation"))
+    assert replay_applied_merges(cur, m, "uuid-1") == {"merges": 0, "replayed": [], "skipped": []}
+    assert any(c[0].startswith("ROLLBACK TO SAVEPOINT") for c in cur.calls)
+    assert len(m.speakers) == 3
+
+
+def test_upload_review_files_honours_skip(tmp_path, monkeypatch):
+    for n in ("diarization.json", "embeddings.json", "quality.json"):
+        (tmp_path / n).write_text("{}")
+    post = MagicMock(return_value=_ok())
+    monkeypatch.setattr(review_cloud.requests, "post", post)
+    names = upload_review_files(tmp_path, "uuid-1", skip=("diarization.json", "embeddings.json"))
+    assert names == ["quality.json"]
+
+
+# ---- publish wiring: merge replay (F3) and local audio upload (F8) ----
+
+def _upload_case(monkeypatch, tmp_path, *, audio_source="", audio_file=True,
+                 audio_error=None, cloud_merged=False):
+    import src.publish as publish
+    from src import config
+    from src.models import Meeting
+
+    monkeypatch.setattr(config, "MEETINGS_DIR", tmp_path)
+    d = tmp_path / "m1"
+    d.mkdir()
+    if audio_file:
+        (d / "audio.opus").write_bytes(b"OggS")
+    files = MagicMock(return_value=["quality.json"])
+    audio = MagicMock(side_effect=audio_error, return_value=True)
+    monkeypatch.setattr(review_cloud, "upload_review_files", files)
+    monkeypatch.setattr(review_cloud, "upload_review_audio", audio)
+    recorded = []
+    monkeypatch.setattr(publish, "_record_review_files_uploaded",
+                        lambda db_url, uuid, ok: recorded.append(ok))
+    m = Meeting(meeting_id="m1", city="X", date="2026-04-01", audio_source=audio_source)
+    publish._upload_review_files_for("db", m, "muid", None, cloud_merged=cloud_merged)
+    return files, audio, recorded
+
+
+def test_local_audio_is_uploaded_with_the_review_files(monkeypatch, tmp_path):
+    files, audio, recorded = _upload_case(monkeypatch, tmp_path, audio_source="/data/a.wav")
+    assert audio.call_args.args == (tmp_path / "m1" / "audio.opus", "muid")
+    assert recorded == [True]
+
+
+def test_remote_audio_source_uploads_no_audio(monkeypatch, tmp_path):
+    _, audio, recorded = _upload_case(monkeypatch, tmp_path, audio_source="https://x.org/v")
+    audio.assert_not_called()
+    assert recorded == [True]
+
+
+def test_missing_audio_file_uploads_no_audio(monkeypatch, tmp_path):
+    _, audio, _ = _upload_case(monkeypatch, tmp_path, audio_source="/data/a.wav", audio_file=False)
+    audio.assert_not_called()
+
+
+def test_audio_upload_failure_records_false(monkeypatch, tmp_path, capsys):
+    _, _, recorded = _upload_case(monkeypatch, tmp_path, audio_source="/data/a.wav",
+                                  audio_error=ReviewUploadError("down"))
+    assert recorded == [False]
+    assert "down" in capsys.readouterr().out
+
+
+def test_cloud_merged_meeting_skips_diarization_and_embeddings(monkeypatch, tmp_path, capsys):
+    files, _, recorded = _upload_case(monkeypatch, tmp_path, cloud_merged=True)
+    assert set(files.call_args.kwargs["skip"]) == {"diarization.json", "embeddings.json"}
+    assert recorded == [True]
+    assert "merge" in capsys.readouterr().out.lower()
+
+
+def test_unmerged_meeting_uploads_every_file(monkeypatch, tmp_path):
+    files, _, _ = _upload_case(monkeypatch, tmp_path)
+    assert tuple(files.call_args.kwargs.get("skip", ())) == ()
+
+
+def test_publish_replays_merges_before_reviews_and_reports_them_to_upload(monkeypatch, tmp_path):
+    import src.publish as publish
+    from src import config
+    from src.models import Meeting
+    from tests.test_publish import _stub_publish_db
+
+    _stub_publish_db(monkeypatch, publish)
+    monkeypatch.setattr(config, "MEETINGS_DIR", tmp_path)
+    order = []
+    monkeypatch.setattr(review_cloud, "replay_applied_merges",
+                        lambda cur, m, uid: order.append("replay") or
+                        {"merges": 2, "replayed": [], "skipped": []})
+    monkeypatch.setattr(review_cloud, "apply_approved_reviews",
+                        lambda cur, m, uid: order.append("reviews") or
+                        {"applied": [], "reset": [], "back_to_draft": False})
+    seen = {}
+    monkeypatch.setattr(publish, "_upload_review_files_for",
+                        lambda *a, **k: seen.update(k))
+    publish.publish_meeting(Meeting(meeting_id="m1", city="X", date="2026-04-01"), None)
+    assert order == ["replay", "reviews"]
+    assert seen == {"cloud_merged": True}

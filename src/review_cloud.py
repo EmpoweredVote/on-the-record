@@ -69,11 +69,13 @@ def _post(base: str, key: str, meeting_uuid: str, name: str, body, content_type:
         )
 
 
-def upload_review_files(meeting_dir: Path, meeting_uuid: str) -> list[str]:
-    """Upload the review JSON files that exist; return the names uploaded."""
+def upload_review_files(meeting_dir: Path, meeting_uuid: str, skip=()) -> list[str]:
+    """Upload the review JSON files that exist (minus ``skip``); return the names uploaded."""
     base, key = _config()
     uploaded: list[str] = []
     for name in REVIEW_FILES:
+        if name in skip:
+            continue
         path = Path(meeting_dir) / name
         if not path.is_file():
             continue
@@ -97,37 +99,126 @@ def upload_review_audio(audio_path: Path, meeting_uuid: str) -> bool:
     return True
 
 
+def _read_with_savepoint(cur, name: str, sql: str, params) -> list | None:
+    """Run one SELECT inside a savepoint; None when the table does not exist yet.
+
+    The savepoint keeps a missing-table error from aborting the caller's transaction.
+    """
+    import psycopg2.errors
+
+    cur.execute(f"SAVEPOINT {name}")
+    try:
+        cur.execute(sql, params)
+        rows = cur.fetchall()
+    except psycopg2.errors.UndefinedTable:
+        cur.execute(f"ROLLBACK TO SAVEPOINT {name}")
+        return None
+    cur.execute(f"RELEASE SAVEPOINT {name}")
+    return rows
+
+
+def _clear_identity(mapping) -> None:
+    """A marked speaker (unidentified / non_speaker) carries no name and no links."""
+    mapping.speaker_name = None
+    mapping.politician_id = None
+    mapping.politician_slug = None
+    mapping.local_slug = None
+    mapping.local_role = None
+
+
+def replay_applied_merges(cur, meeting, meeting_uuid: str) -> dict:
+    """Re-apply merges an admin already applied on the web to the in-memory meeting.
+
+    A web merge rewrites the DB and the bucket files, but the local folder still
+    has both labels; without this a re-publish from the Mac would split the
+    speakers again. Merges replay oldest first (by applied_at), following chains
+    (A->B then B->C folds A into C). The source's segments move to the target, the
+    source mapping is dropped, and the target adopts the source's name and links
+    only when it has no name. A merge whose labels are gone or already one is
+    skipped. A missing pending_merges table means no merges.
+
+    Returns {"merges": n applied rows read, "replayed": [(src, tgt)], "skipped": [src]}.
+    """
+    from .review import merge_speakers
+
+    result = {"merges": 0, "replayed": [], "skipped": []}
+    rows = _read_with_savepoint(
+        cur, "pending_merges_read",
+        """
+        SELECT source_label, target_label
+        FROM meetings.pending_merges
+        WHERE meeting_id = %s AND applied_at IS NOT NULL
+        ORDER BY applied_at
+        """,
+        (meeting_uuid,),
+    )
+    if not rows:
+        return result
+    result["merges"] = len(rows)
+
+    folded: dict[str, str] = {}
+
+    def resolve(label: str) -> str:
+        seen = set()
+        while label in folded and label not in seen:
+            seen.add(label)
+            label = folded[label]
+        return label
+
+    for source_label, target_label in rows:
+        source, target = resolve(source_label), resolve(target_label)
+        src_map = meeting.speakers.get(source)
+        tgt_map = meeting.speakers.get(target)
+        if source == target or src_map is None or tgt_map is None:
+            result["skipped"].append(source_label)
+            continue
+        adopts = not tgt_map.speaker_name and bool(src_map.speaker_name)
+        # Embeddings are not needed: with a web merge on record the bucket copies stay
+        # authoritative and the local embeddings.json is not uploaded.
+        merge_speakers(meeting.segments, {}, meeting.speakers, source, target)
+        if adopts:
+            tgt_map.politician_id = src_map.politician_id
+            tgt_map.politician_slug = src_map.politician_slug
+            tgt_map.local_slug = src_map.local_slug
+            tgt_map.local_role = src_map.local_role
+        folded[source] = target
+        result["replayed"].append((source, target))
+    return result
+
+
 def apply_approved_reviews(cur, meeting, meeting_uuid: str) -> dict:
     """Overlay approved speaker_reviews onto meeting.speakers before upsert.
 
     A review row is a complete identity snapshot, so an approved row overwrites
-    the mapping's identity fields (null means cleared). An approved review whose
-    label is not in the new run is reset to ``proposed`` (its picks stay as hints)
-    and the meeting must be published as a draft.
+    the mapping's identity fields (null means cleared). A marked row (speaker_status
+    set) carries no identity at all: name and every link are cleared. An approved
+    review whose label is not in the new run is reset to ``proposed`` (its picks
+    stay as hints) and the meeting must be published as a draft.
+
+    A label whose review row is NOT approved (a reviewer edited it after approval)
+    keeps the identity last approved into meetings.speakers (id_method =
+    'human_review') instead of the local one, so the pending edit cannot be
+    bypassed by a re-publish.
 
     Returns {"applied": [labels], "reset": [labels], "back_to_draft": bool}.
     """
-    import psycopg2.errors
-
     result = {"applied": [], "reset": [], "back_to_draft": False}
-    # Savepoint: the table may not exist yet, and that error must not abort the
-    # caller's transaction.
-    cur.execute("SAVEPOINT speaker_reviews_read")
-    try:
-        cur.execute(
-            """
-            SELECT label, status, speaker_status, display_name,
-                   politician_id, politician_slug, local_slug
-            FROM meetings.speaker_reviews
-            WHERE meeting_id = %s
-            """,
-            (meeting_uuid,),
-        )
-        rows = cur.fetchall()
-    except psycopg2.errors.UndefinedTable:
-        cur.execute("ROLLBACK TO SAVEPOINT speaker_reviews_read")
+    rows = _read_with_savepoint(
+        cur, "speaker_reviews_read",
+        """
+        SELECT label, status, speaker_status, display_name,
+               politician_id, politician_slug, local_slug
+        FROM meetings.speaker_reviews
+        WHERE meeting_id = %s
+        """,
+        (meeting_uuid,),
+    )
+    if rows is None:
         return result
-    cur.execute("RELEASE SAVEPOINT speaker_reviews_read")
+
+    pending = [r[0] for r in rows if r[1] != "approved" and r[0] in meeting.speakers]
+    if pending:
+        _keep_last_approved(cur, meeting, meeting_uuid, pending)
 
     for label, status, speaker_status, display_name, pol_id, pol_slug, local_slug in rows:
         if status != "approved":
@@ -146,23 +237,57 @@ def apply_approved_reviews(cur, meeting, meeting_uuid: str) -> dict:
             result["reset"].append(label)
             result["back_to_draft"] = True
             continue
-        # local_role belongs to whoever the new run matched; keep it only when the
-        # approved person is that same local person.
+        if speaker_status:
+            _clear_identity(mapping)
+        else:
+            # local_role belongs to whoever the new run matched; keep it only when the
+            # approved person is that same local person.
+            if pol_id or pol_slug or not local_slug or local_slug != mapping.local_slug:
+                mapping.local_role = None
+            mapping.speaker_name = display_name
+            mapping.politician_id = pol_id
+            mapping.politician_slug = pol_slug
+            mapping.local_slug = local_slug
+        mapping.speaker_status = speaker_status
+        _mark_human_review(meeting, mapping, label)
+        result["applied"].append(label)
+    return result
+
+
+def _mark_human_review(meeting, mapping, label: str) -> None:
+    mapping.id_method = "human_review"
+    mapping.confidence = 1.0
+    mapping.needs_review = False
+    for seg in meeting.segments:
+        if seg.speaker_label == label:
+            seg.speaker_name = mapping.speaker_name
+
+
+def _keep_last_approved(cur, meeting, meeting_uuid: str, labels: list[str]) -> None:
+    """For labels with an unapproved review, overlay the identity currently in
+    meetings.speakers when it came from an approval (id_method = 'human_review')."""
+    cur.execute(
+        """
+        SELECT label, display_name, politician_id, politician_slug, local_slug
+        FROM meetings.speakers
+        WHERE meeting_id = %s AND id_method = 'human_review' AND label = ANY(%s)
+        """,
+        (meeting_uuid, list(labels)),
+    )
+    for label, name, pol_id, pol_slug, local_slug in cur.fetchall():
+        mapping = meeting.speakers.get(label)
+        if mapping is None:
+            continue
+        pol_id = str(pol_id) if pol_id else None
         if pol_id or pol_slug or not local_slug or local_slug != mapping.local_slug:
             mapping.local_role = None
-        mapping.speaker_name = display_name
+        mapping.speaker_name = name
         mapping.politician_id = pol_id
         mapping.politician_slug = pol_slug
         mapping.local_slug = local_slug
-        mapping.speaker_status = speaker_status
-        mapping.id_method = "human_review"
-        mapping.confidence = 1.0
-        mapping.needs_review = False
-        for seg in meeting.segments:
-            if seg.speaker_label == label:
-                seg.speaker_name = display_name
-        result["applied"].append(label)
-    return result
+        if name or pol_id or pol_slug or local_slug:
+            mapping.speaker_status = None
+        _mark_human_review(meeting, mapping, label)
 
 
 def _fetch_embeddings(base: str, key: str, meeting_uuid: str):
