@@ -86,14 +86,18 @@ def classify_meeting(local_speakers: dict, db_speakers: dict, db_status: str) ->
     """Per published label: approved | proposed | unreviewed.
 
     Only a ``published`` meeting can be approved (allow-list: status has no CHECK
-    constraint and also holds values such as 'scheduled' and 'draft')."""
+    constraint and also holds values such as 'scheduled' and 'draft'). In a published
+    meeting the live identity wins: it is what the public sees and may hold corrections
+    made after publishing, so a differing Mac copy is dropped, never proposed (a later
+    approval would otherwise undo those corrections)."""
     out: dict[str, str] = {}
     for label, db_ident in db_speakers.items():
+        if db_status == "published":
+            out[label] = "approved" if _has_identity(db_ident) else "unreviewed"
+            continue
         local = local_speakers.get(label)
         if local is None or not _has_identity(local):
             out[label] = "unreviewed"
-        elif db_status == "published" and _key(local) == _key(db_ident):
-            out[label] = "approved"
         else:
             out[label] = "proposed"
     return out
