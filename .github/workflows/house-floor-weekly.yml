@@ -38,6 +38,10 @@ jobs:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
     steps:
+      - name: Record run start time
+        # The review email (last step) reports only drafts this run created.
+        run: echo "RUN_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -88,3 +92,13 @@ jobs:
           path: artifact_staging
           retention-days: 30
           if-no-files-found: warn
+
+      - name: Email review alert
+        # One email only when this run left sessions to review (or real sessions
+        # that failed the gate); a quiet week sends nothing. Runs even if dispatch
+        # failed part-way, so the sessions it did finish are still reported.
+        if: always()
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          FLOOR_REVIEW_EMAIL_TO: ${{ secrets.FLOOR_REVIEW_EMAIL_TO }}
+        run: python -m src.floor_review_notify --since "$RUN_STARTED_AT"
