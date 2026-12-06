@@ -907,6 +907,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
     from src import config
     from src.checkpoint import PipelineStage, PipelineState, ensure_drive_structure
     from src.models import Meeting, ProcessingMetadata
+    from src.source_key import citation_source
 
     print(f"Data directory: {config.DRIVE_ROOT}")
 
@@ -1088,7 +1089,8 @@ def run_pipeline(args: argparse.Namespace) -> None:
         event_kind=args.event_kind,
         event_orgs=getattr(args, "event_org", None) or [],
         race_id=effective_race_id,
-        audio_source=str(audio_path),
+        # A resume from the downloaded WAV keeps the online link (source_key).
+        audio_source=citation_source(str(audio_path), state.source_key),
         clip_start_seconds=clip_start,
         clip_end_seconds=clip_end,
     )

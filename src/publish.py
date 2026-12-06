@@ -1361,6 +1361,31 @@ def _refuse_duplicate_named_speakers(meeting: Meeting) -> None:
         )
 
 
+def _refuse_lost_online_source(meeting: Meeting, meeting_dir: Optional[Path]) -> None:
+    """Refuse to publish a local path for a meeting whose online link is on record.
+
+    Without the link the site has no player and the review upload tries to send
+    the whole audio file, which can exceed the Storage size limit.
+    """
+    from . import config
+    from .source_key import url_from_source_key
+    source = (meeting.audio_source or "").strip()
+    if not source or source.startswith(("http://", "https://")):
+        return
+    directory = meeting_dir or (config.MEETINGS_DIR / meeting.meeting_id)
+    try:
+        key = json.loads((Path(directory) / "pipeline_state.json").read_text()).get("source_key")
+    except (OSError, ValueError):
+        return
+    url = url_from_source_key(key)
+    if url:
+        raise RuntimeError(
+            f"{meeting.meeting_id}: audio_source is a local file ({source}) but this meeting "
+            f"came from {url}. Set \"audio_source\" to that link in transcript_named.json, "
+            f"then publish again."
+        )
+
+
 def publish_meeting(
     meeting: Meeting, body_slug: Optional[str] = None, trigger_deploy: bool = True,
     status: str = "published",
@@ -1377,6 +1402,7 @@ def publish_meeting(
     """
     from .clip import absolutize_meeting_times
     meeting = absolutize_meeting_times(meeting)
+    _refuse_lost_online_source(meeting, meeting_dir)
 
     db_url = _require_db_url()
 
