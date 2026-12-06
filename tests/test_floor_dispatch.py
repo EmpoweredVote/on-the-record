@@ -204,3 +204,35 @@ def test_main_failed_dispatch_still_counted_when_budget_stops_early(monkeypatch,
     assert code == 1  # the failure wins, even though 2 sessions were also deferred
     out = capsys.readouterr().out
     assert "Done: 0 ok, 1 failed, 2 deferred." in out
+
+
+def test_main_dates_reprocesses_named_dates_even_if_already_in_db(monkeypatch):
+    # --dates is for re-processing: it skips discovery and the DB dedup, so a
+    # date that already has a draft is run again (publish upserts by slug).
+    monkeypatch.setattr(fd, "existing_meeting_slugs",
+                        lambda: {"2026-09-02-house-floor", "2026-09-14-house-floor"})
+    monkeypatch.setattr(fd, "discover_sessions",
+                        lambda **kw: (_ for _ in ()).throw(AssertionError("discovery must not run")))
+    dispatched = []
+    monkeypatch.setattr(fd, "dispatch", lambda date, **kw: dispatched.append(date) or 0)
+
+    code = fd.main(["--dates", "2026-09-14, 2026-09-02"])
+
+    assert dispatched == ["2026-09-14", "2026-09-02"]
+    assert code == 0
+
+
+def test_main_dates_respects_max_sessions(monkeypatch):
+    dispatched = []
+    monkeypatch.setattr(fd, "dispatch", lambda date, **kw: dispatched.append(date) or 0)
+
+    fd.main(["--dates", "2026-09-14,2026-09-02,2026-09-03", "--max-sessions", "2"])
+
+    assert dispatched == ["2026-09-14", "2026-09-02"]
+
+
+def test_main_dates_rejects_a_malformed_date(monkeypatch):
+    import pytest
+    monkeypatch.setattr(fd, "dispatch", lambda date, **kw: 0)
+    with pytest.raises(SystemExit):
+        fd.main(["--dates", "2026-9-14"])

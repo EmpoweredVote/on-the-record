@@ -108,23 +108,40 @@ def main(
                              "still finishes). Leaves headroom under the job's own "
                              "timeout; undispatched sessions are picked up next run "
                              "(DB dedup — nothing is lost). Default: no limit.")
+    parser.add_argument("--dates", default=None,
+                        help="Comma-separated YYYY-MM-DD dates to (re)process. Skips "
+                             "discovery and the already-in-DB check, so a session "
+                             "that is already a draft is run again and updated in "
+                             "place (publish upserts by slug). Used to re-process "
+                             "sessions whose review files were lost.")
     parser.add_argument("--dry-run", action="store_true",
                         help="Print the plan; do not dispatch.")
     args = parser.parse_args(argv)
 
-    since = args.since or _default_since(args.lookback_days)
-    until = _dt.date.today().isoformat()
+    if args.dates:
+        sessions = [d.strip() for d in args.dates.split(",") if d.strip()]
+        for d in sessions:
+            try:
+                if _dt.date.fromisoformat(d).isoformat() != d:
+                    raise ValueError
+            except ValueError:
+                parser.error(f"--dates: {d!r} is not a YYYY-MM-DD date")
+        sessions = sessions[: args.max_sessions]
+        print(f"Re-processing {len(sessions)} named House-floor session(s).")
+    else:
+        since = args.since or _default_since(args.lookback_days)
+        until = _dt.date.today().isoformat()
 
-    sessions = discover_sessions(
-        since=since,
-        until=until,
-        existing_slugs=existing_meeting_slugs(),
-        has_cdn=lambda d: house_cdn.resolve_session(d) is not None,
-        has_house=lambda d: govinfo.has_chamber_data(d, "house"),
-    )
-    sessions = sessions[: args.max_sessions]
+        sessions = discover_sessions(
+            since=since,
+            until=until,
+            existing_slugs=existing_meeting_slugs(),
+            has_cdn=lambda d: house_cdn.resolve_session(d) is not None,
+            has_house=lambda d: govinfo.has_chamber_data(d, "house"),
+        )
+        sessions = sessions[: args.max_sessions]
 
-    print(f"Discovered {len(sessions)} new House-floor session(s) since {since}.")
+        print(f"Discovered {len(sessions)} new House-floor session(s) since {since}.")
     for date in sessions:
         print(f"  {date}")
     if args.dry_run or not sessions:
