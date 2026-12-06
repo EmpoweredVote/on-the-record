@@ -494,7 +494,7 @@ def test_replay_relabels_source_into_target_and_drops_source():
     assert [s.speaker_label for s in m.segments] == ["SPEAKER_00", "SPEAKER_00", "SPEAKER_02"]
     assert m.speakers["SPEAKER_00"].speaker_name == "Target"  # named target keeps its name
     sql = next(c[0] for c in cur.calls if "FROM meetings.pending_merges" in c[0])
-    assert "applied_at IS NOT NULL" in sql and "ORDER BY applied_at" in sql
+    assert "applied_at IS NOT NULL" in sql and "ORDER BY applied_at, proposed_at" in sql
 
 
 def test_replay_follows_chains_and_skips_gone_labels():

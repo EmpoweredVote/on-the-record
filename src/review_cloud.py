@@ -148,7 +148,7 @@ def replay_applied_merges(cur, meeting, meeting_uuid: str) -> dict:
         SELECT source_label, target_label
         FROM meetings.pending_merges
         WHERE meeting_id = %s AND applied_at IS NOT NULL
-        ORDER BY applied_at
+        ORDER BY applied_at, proposed_at
         """,
         (meeting_uuid,),
     )
