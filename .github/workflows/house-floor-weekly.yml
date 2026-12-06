@@ -90,7 +90,9 @@ jobs:
         with:
           name: house-floor-sessions
           path: artifact_staging
-          retention-days: 30
+          # 90 = the repo maximum. The Mac GUI import (gui/floor_import.py) needs
+          # these files; at 30 days, sessions became un-editable before review.
+          retention-days: 90
           if-no-files-found: warn
 
       - name: Email review alert
