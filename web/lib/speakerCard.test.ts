@@ -1,0 +1,126 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  acceptSuggestionFlow, clipStart, clipsToShow, mergeFlow, mergeNeedsConfirm,
+  learnVoiceChecked, nextActionForApprove, searchFailed, shouldSearch, showLearnToggle, statusChip,
+} from "./speakerCard";
+import type { ReviewSpeaker, SpeakerReview } from "./reviewTypes";
+
+const speaker = (over: Partial<ReviewSpeaker> = {}): ReviewSpeaker => ({
+  label: "SPEAKER_01",
+  current: { displayName: null, politicianId: null, politicianSlug: null, localSlug: null, idMethod: null, confidence: null },
+  review: null,
+  clips: [],
+  segmentCount: 0,
+  suggestion: null,
+  canLearnVoice: true,
+  ...over,
+});
+
+const review = (over: Partial<SpeakerReview> = {}): SpeakerReview => ({
+  meetingId: "m1", label: "SPEAKER_01", status: "unreviewed", speakerStatus: null,
+  displayName: null, politicianId: null, politicianSlug: null, localSlug: null,
+  learnVoice: false, acceptedSuggestion: false, proposedBy: null, proposedAt: null,
+  approvedBy: null, approvedAt: null, ...over,
+});
+
+describe("speaker card logic", () => {
+  it("hides Learn checkbox when canLearnVoice false", () => {
+    expect(showLearnToggle(speaker({ canLearnVoice: false }))).toBe(false);
+    expect(showLearnToggle(speaker({ canLearnVoice: true }))).toBe(true);
+  });
+
+  it("clip button seeks to the clip start", () => {
+    expect(clipStart({ start: 12.5, end: 20 })).toBe(12.5);
+    const clips = [1, 2, 3, 4, 5].map((s) => ({ start: s, end: s + 1 }));
+    expect(clipsToShow(speaker({ clips })).map(clipStart)).toEqual([1, 2, 3]);
+  });
+
+  it("accept suggestion calls acceptSuggestion and onChanged", async () => {
+    const r = review({ status: "proposed" });
+    const api = { acceptSuggestion: vi.fn().mockResolvedValue(r) };
+    const onChanged = vi.fn();
+    await acceptSuggestionFlow(api, "m1", "SPEAKER_01", onChanged);
+    expect(api.acceptSuggestion).toHaveBeenCalledWith("m1", "SPEAKER_01");
+    expect(onChanged).toHaveBeenCalledWith(r);
+  });
+
+  it("merge with mismatch asks for confirm before calling mergeSpeakers(..., true)", async () => {
+    const order: string[] = [];
+    const api = {
+      mergeCheck: vi.fn().mockResolvedValue({ similarity: 0.2, verdict: "mismatch", blocked: true }),
+      mergeSpeakers: vi.fn().mockImplementation(async () => { order.push("merge"); return { pending: false }; }),
+    };
+    const confirm = vi.fn().mockImplementation(() => { order.push("confirm"); return true; });
+    await mergeFlow(api, "m1", "A", "B", confirm);
+    expect(order).toEqual(["confirm", "merge"]);
+    expect(api.mergeSpeakers).toHaveBeenCalledWith("m1", "A", "B", true);
+
+    const declined = await mergeFlow(api, "m1", "A", "B", () => false);
+    expect(declined).toBeNull();
+    expect(api.mergeSpeakers).toHaveBeenCalledTimes(1);
+  });
+
+  it("merge without mismatch needs no confirm", async () => {
+    const api = {
+      mergeCheck: vi.fn().mockResolvedValue({ similarity: 0.9, verdict: "match", blocked: false }),
+      mergeSpeakers: vi.fn().mockResolvedValue({ pending: true }),
+    };
+    const confirm = vi.fn();
+    await mergeFlow(api, "m1", "A", "B", confirm);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(api.mergeSpeakers).toHaveBeenCalledWith("m1", "A", "B", false);
+    expect(mergeNeedsConfirm({ similarity: null, verdict: "x", blocked: false })).toBe(false);
+  });
+
+  it("status chip reflects review state", () => {
+    expect(statusChip(speaker())).toBe("unreviewed");
+    // proposedBy is an account id, never shown.
+    expect(statusChip(speaker({ review: review({ status: "proposed", proposedBy: "3f1c0e7a-uuid" }) }))).toBe("proposed");
+    expect(statusChip(speaker({ review: review({ status: "proposed" }) }))).toBe("proposed");
+    expect(statusChip(speaker({ review: review({ status: "approved" }) }))).toBe("approved");
+  });
+
+  it("approve results map to next UI actions", () => {
+    expect(nextActionForApprove({
+      ok: true, approvedLabels: ["A"], mergesApplied: 0, status: "draft",
+      forcedGate: false, skippedMerges: [], unappliedLabels: [],
+    })).toEqual({ kind: "done", notices: [] });
+    const n = nextActionForApprove({
+      ok: true, approvedLabels: [], mergesApplied: 0, status: "draft",
+      forcedGate: false, skippedMerges: ["A->B"], unappliedLabels: ["C"],
+    });
+    expect(n.kind).toBe("done");
+    expect(n.kind === "done" && n.notices.length).toBe(2);
+    expect(nextActionForApprove({ ok: false, code: "GATE_BLOCKED", verdict: "fail" }))
+      .toEqual({ kind: "confirmGate", verdict: "fail" });
+    expect(nextActionForApprove({ ok: false, code: "DUPLICATE_NAMES", groups: { Sam: ["A", "B"] } }))
+      .toEqual({ kind: "duplicates", groups: { Sam: ["A", "B"] } });
+  });
+
+  it("unknown refusal codes become a failed action, never a crash", () => {
+    expect(nextActionForApprove({ ok: false, code: "SOMETHING_NEW" } as never))
+      .toEqual({ kind: "failed", code: "SOMETHING_NEW" });
+    expect(nextActionForApprove({ ok: false, code: "DUPLICATE_NAMES" } as never))
+      .toEqual({ kind: "failed", code: "DUPLICATE_NAMES" });
+  });
+
+  it("detects a failed search", () => {
+    expect(searchFailed([{ status: "fulfilled", value: 1 }, { status: "rejected", reason: 1 }])).toBe(true);
+    expect(searchFailed([{ status: "fulfilled", value: 1 }])).toBe(false);
+  });
+
+  it("search needs two characters", () => {
+    expect(shouldSearch(" a ")).toBe(false);
+    expect(shouldSearch("ab")).toBe(true);
+  });
+});
+
+describe("learnVoiceChecked", () => {
+  it("is checked when no review row exists yet (the database default is true)", () => {
+    expect(learnVoiceChecked(speaker())).toBe(true);
+  });
+  it("follows the review row once one exists", () => {
+    expect(learnVoiceChecked(speaker({ review: review({ learnVoice: false }) }))).toBe(false);
+    expect(learnVoiceChecked(speaker({ review: review({ learnVoice: true }) }))).toBe(true);
+  });
+});

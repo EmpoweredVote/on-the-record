@@ -2324,3 +2324,44 @@ a.skimTs:hover {
      media pane's column instead of sitting as a full-width header row. */
   grid-column: 1 / -1;
 }
+
+/* ===== Admin meeting review mode ===== */
+.modeToggle { display: inline-flex; gap: 0; }
+.modeToggle button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--surface);
+}
+.reviewPanel { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.75rem; }
+.reviewPanel audio { width: 100%; }
+.reviewNotice, .reviewPending {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--active-border);
+  border-radius: 6px;
+  background: var(--active);
+}
+.speakerCard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.speakerCardHead { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; }
+.speakerCardMeta { color: var(--muted); font-size: 0.85rem; }
+.statusChip {
+  margin-left: auto;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  font-size: 0.8rem;
+}
+.speakerCardClips, .speakerCardRow { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.speakerCardSearch input { width: 100%; }
+.speakerCardResults { list-style: none; margin: 0.25rem 0 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; }
+.speakerCardResults li + li { border-top: 1px solid var(--border); }
+.speakerCardResults button { width: 100%; text-align: left; background: none; border: 0; padding: 0.4rem 0.6rem; cursor: pointer; color: inherit; }
+.speakerCardResults button:hover { background: var(--accent-soft); }

@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from .models import Meeting, MeetingSummary, Segment
+from .summarize import resolve_speaker_tags, speaker_names_by_label
 
 
 def _format_timestamp(seconds: float) -> str:
@@ -172,6 +173,10 @@ def export_summary_markdown(summary: MeetingSummary, meeting: Meeting, output_pa
     """Export meeting summary as readable Markdown."""
     output_path = Path(output_path)
     lines = []
+    names = speaker_names_by_label(meeting)
+
+    def resolve(text):
+        return resolve_speaker_tags(text, names)
 
     title = f"{meeting.city} {meeting.meeting_type}"
     lines.append(f"# {title} — {meeting.date}")
@@ -185,7 +190,7 @@ def export_summary_markdown(summary: MeetingSummary, meeting: Meeting, output_pa
     if summary.executive_summary:
         lines.append("## Executive Summary")
         lines.append("")
-        lines.append(summary.executive_summary)
+        lines.append(resolve(summary.executive_summary))
         lines.append("")
 
     # Key decisions
@@ -193,7 +198,7 @@ def export_summary_markdown(summary: MeetingSummary, meeting: Meeting, output_pa
         lines.append("## Highlights")
         lines.append("")
         for decision in summary.highlights:
-            lines.append(f"- {decision}")
+            lines.append(f"- {resolve(decision)}")
         lines.append("")
 
     lines.append("---")
@@ -204,12 +209,12 @@ def export_summary_markdown(summary: MeetingSummary, meeting: Meeting, output_pa
         ts = _format_timestamp(section.start_time)
         if section.end_time > 0:
             ts_end = _format_timestamp(section.end_time)
-            lines.append(f"### {section.title} [{ts}–{ts_end}]")
+            lines.append(f"### {resolve(section.title)} [{ts}–{ts_end}]")
         else:
-            lines.append(f"### {section.title} [{ts}]")
+            lines.append(f"### {resolve(section.title)} [{ts}]")
         lines.append("")
         if section.content:
-            lines.append(section.content)
+            lines.append(resolve(section.content))
             lines.append("")
 
     output_path.write_text("\n".join(lines), encoding="utf-8")

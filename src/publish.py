@@ -15,6 +15,7 @@ import json
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
@@ -416,7 +417,7 @@ def _upsert_local_people(cur, meeting: Meeting) -> None:
             VALUES (%s, %s, %s, NOW(), NOW())
             ON CONFLICT (slug) DO UPDATE SET
               name = EXCLUDED.name,
-              role = EXCLUDED.role,
+              role = COALESCE(EXCLUDED.role, meetings.local_people.role),
               updated_at = NOW()
             """,
             (
@@ -1204,8 +1205,13 @@ def _replace_topics(cur, meeting_uuid: str, meeting: "Meeting") -> None:
         (meeting_uuid,),
     )
 
+    from .summarize import resolve_speaker_tags
+
     sections = meeting.summary.sections
     model = meeting.summary.model or None
+    # The summary JSON keeps its [[LABEL]] tags (the API resolves them), but
+    # section_title is read as-is by topic pages, so it stores resolved names.
+    names = {label: m.speaker_name for label, m in meeting.speakers.items() if m.speaker_name}
     rows = []
     for st in meeting.section_topics:
         if st.section_index < 0 or st.section_index >= len(sections):
@@ -1215,7 +1221,8 @@ def _replace_topics(cur, meeting_uuid: str, meeting: "Meeting") -> None:
             rows.append((
                 meeting_uuid, st.section_index, key, "predicted",
                 st.confidence, model,
-                sec.title, sec.section_type, sec.start_time, sec.end_time,
+                resolve_speaker_tags(sec.title, names), sec.section_type,
+                sec.start_time, sec.end_time,
             ))
 
     if rows:
@@ -1253,19 +1260,75 @@ def _trigger_deploy_hook() -> None:
         print(f"    Trigger manually: curl -X POST '{url}'")
 
 
-def publish_meeting(
-    meeting: Meeting, body_slug: Optional[str] = None, trigger_deploy: bool = True,
-    status: str = "published",
-) -> PublishResult:
-    """Push one meeting into the meetings.* schema. Idempotent by slug.
+def _record_review_files_uploaded(db_url: str, meeting_uuid: str, ok: bool) -> None:
+    conn = psycopg2.connect(db_url)
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE meetings.meetings
+                    SET processing_metadata = coalesce(processing_metadata, '{}'::jsonb)
+                        || jsonb_build_object('review_files_uploaded', %s)
+                    WHERE id = %s
+                    """,
+                    (ok, meeting_uuid),
+                )
+    finally:
+        conn.close()
 
-    ``trigger_deploy`` is retained for backward compatibility but is now
-    ignored. The site reads data live from the API; deploys happen via git push,
-    not per-publish rebuild hooks.
+
+def _upload_review_files_for(
+    db_url: str, meeting: Meeting, meeting_uuid: str, meeting_dir: Optional[Path],
+    cloud_merged: bool = False,
+) -> None:
+    """Upload review files after the DB commit; never fails the publish.
+
+    ``cloud_merged``: an admin has applied a merge on the web for this meeting, so the
+    bucket's diarization.json / embeddings.json already reflect it and the local
+    (unmerged) copies must not overwrite them.
     """
-    from .clip import absolutize_meeting_times
-    meeting = absolutize_meeting_times(meeting)
+    from . import config, review_cloud
 
+    directory = meeting_dir or (config.MEETINGS_DIR / meeting.meeting_id)
+    if not Path(directory).is_dir():
+        print(f"  WARNING: no meeting directory for {meeting.meeting_id}; review files not uploaded")
+        ok = False
+    else:
+        ok = _upload_review_dir(review_cloud, meeting, Path(directory), meeting_uuid,
+                                cloud_merged=cloud_merged)
+    try:
+        _record_review_files_uploaded(db_url, meeting_uuid, ok)
+    except psycopg2.Error as exc:
+        print(f"  WARNING: could not record review_files_uploaded for {meeting.meeting_id}: {exc}")
+
+
+_CLOUD_AUTHORITATIVE_FILES = ("diarization.json", "embeddings.json")
+
+
+def _upload_review_dir(review_cloud, meeting: Meeting, directory: Path, meeting_uuid: str,
+                       cloud_merged: bool = False) -> bool:
+    skip = _CLOUD_AUTHORITATIVE_FILES if cloud_merged else ()
+    if skip:
+        print(f"  {meeting.meeting_id} has merges applied on the web; keeping the cloud "
+              f"{' and '.join(skip)} (local copies are unmerged)")
+    try:
+        uploaded = review_cloud.upload_review_files(directory, meeting_uuid, skip=skip)
+        # With web merges on record the cloud already holds the authoritative files.
+        ok = bool(uploaded) or cloud_merged
+        print(f"  Uploaded {len(uploaded)} review file(s) for {meeting.meeting_id}")
+        audio = directory / review_cloud.AUDIO_NAME
+        if (meeting.audio_source or "").startswith("/") and audio.is_file():
+            review_cloud.upload_review_audio(audio, meeting_uuid)
+            print(f"  Uploaded {review_cloud.AUDIO_NAME} for {meeting.meeting_id}")
+        return ok
+    except review_cloud.ReviewUploadError as exc:
+        print(f"  WARNING: review files NOT uploaded for {meeting.meeting_id}: {exc}")
+        return False
+
+
+def _refuse_duplicate_named_speakers(meeting: Meeting) -> None:
+    """Raise if two published speakers share a name. Runs on the overlaid speakers."""
     # Two named, non-placeholder speakers sharing a name is never a valid
     # published state (identify's dedupe guard enforces this, but a review
     # rename can re-create it — and downstream, memo reconciliation drops the
@@ -1297,6 +1360,24 @@ def publish_meeting(
             "Merge them in review before publishing."
         )
 
+
+def publish_meeting(
+    meeting: Meeting, body_slug: Optional[str] = None, trigger_deploy: bool = True,
+    status: str = "published",
+    meeting_dir: Optional[Path] = None,
+) -> PublishResult:
+    """Push one meeting into the meetings.* schema. Idempotent by slug.
+
+    ``meeting_dir`` is where the review files live; it defaults to
+    ``config.MEETINGS_DIR / meeting_id``.
+
+    ``trigger_deploy`` is retained for backward compatibility but is now
+    ignored. The site reads data live from the API; deploys happen via git push,
+    not per-publish rebuild hooks.
+    """
+    from .clip import absolutize_meeting_times
+    meeting = absolutize_meeting_times(meeting)
+
     db_url = _require_db_url()
 
     conn = psycopg2.connect(db_url)
@@ -1304,6 +1385,20 @@ def publish_meeting(
         with conn:
             with conn.cursor() as cur:
                 meeting_uuid = _upsert_meeting(cur, meeting, body_slug, status=status)
+                from . import review_cloud
+                # Web merges first: approved reviews are keyed by the surviving labels.
+                replay = review_cloud.replay_applied_merges(cur, meeting, meeting_uuid)
+                if replay["replayed"]:
+                    print(f"  Replayed {len(replay['replayed'])} merge(s) applied on the web")
+                overlay = review_cloud.apply_approved_reviews(cur, meeting, meeting_uuid)
+                if overlay["back_to_draft"]:
+                    print(f"  Approved review(s) no longer match the transcript ({', '.join(overlay['reset'])}); publishing as draft")
+                    cur.execute(
+                        "UPDATE meetings.meetings SET status = 'draft' WHERE id = %s",
+                        (meeting_uuid,),
+                    )
+                # Guard on the overlaid names: raising rolls back the whole transaction.
+                _refuse_duplicate_named_speakers(meeting)
                 _upsert_event_orgs(cur, meeting.meeting_id, meeting.event_orgs)
                 _upsert_local_people(cur, meeting)
                 label_to_uuid = _upsert_speakers(cur, meeting, meeting_uuid)
@@ -1352,6 +1447,9 @@ def publish_meeting(
         # Expected I/O / bad-data failures only. A NameError or ImportError is a
         # code bug and must surface, not hide behind this best-effort log.
         print(f"  (name-suggestion override log skipped: {type(exc).__name__}: {exc})")
+
+    _upload_review_files_for(db_url, meeting, meeting_uuid, meeting_dir,
+                             cloud_merged=bool(replay["merges"]))
 
     return PublishResult(
         meeting_id=meeting.meeting_id,

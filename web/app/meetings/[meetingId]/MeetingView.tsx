@@ -54,12 +54,18 @@ export default function MeetingView({
   outline = [],
   votes = [],
   actionBar,
+  onPlayerReady,
+  sidePanel,
 }: {
   meeting: Meeting;
   segments: Segment[];
   outline?: SummarySection[];
   votes?: Vote[];
   actionBar?: React.ReactNode;
+  /** Called with the player's control adapter once the player is ready. */
+  onPlayerReady?: (adapter: PlayerAdapter) => void;
+  /** When set, replaces the transcript pane (admin review mode). */
+  sidePanel?: React.ReactNode;
 }) {
   const adapterRef = useRef<PlayerAdapter | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -83,11 +89,12 @@ export default function MeetingView({
 
   const onAdapter = useCallback((adapter: PlayerAdapter) => {
     adapterRef.current = adapter;
+    onPlayerReady?.(adapter);
     if (pendingSeek.current !== null) {
       adapter.seekTo(pendingSeek.current);
       pendingSeek.current = null;
     }
-  }, []);
+  }, [onPlayerReady]);
 
   // Deep links: ?t=SECONDS seeks the player; #seg-N scrolls without a player.
   // With no ?t=, a clipped meeting auto-starts at the interview (clip_start).
@@ -349,7 +356,9 @@ export default function MeetingView({
         )}
       </div>
 
-      <div className="transcriptPane" ref={listRef}>
+      {sidePanel ? <div className="transcriptPane">{sidePanel}</div> : null}
+      {/* Stays mounted (hidden) in review mode so the scroll listeners above survive. */}
+      <div className="transcriptPane" ref={listRef} hidden={!!sidePanel}>
         {segments.map((seg, i) => (
           <div
             key={seg.segment_id}

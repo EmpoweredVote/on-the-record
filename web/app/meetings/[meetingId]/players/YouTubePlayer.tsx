@@ -7,6 +7,7 @@ interface YTPlayer {
   seekTo(seconds: number, allowSeekAhead: boolean): void;
   getCurrentTime(): number;
   getPlayerState(): number;
+  playVideo(): void;
   destroy(): void;
 }
 
@@ -73,6 +74,7 @@ export default function YouTubePlayer({
           onReady: () => {
             onAdapter({
               seekTo: (s: number) => player?.seekTo(s, true),
+              play: () => player?.playVideo(),
               getCurrentTime: () => player?.getCurrentTime() ?? 0,
               isPlaying: () =>
                 player?.getPlayerState() === yt.PlayerState.PLAYING,

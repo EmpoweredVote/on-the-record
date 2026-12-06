@@ -71,5 +71,5 @@ function Queue() {
 }
 
 export default function FloorQueueClient() {
-  return <AdminGate><h1>House-floor draft review</h1><Queue /></AdminGate>;
+  return <AdminGate><h1>House-floor draft review</h1><p><Link href="/admin/review">All meetings to review →</Link></p><Queue /></AdminGate>;
 }
