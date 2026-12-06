@@ -1,0 +1,53 @@
+"use client";
+
+import { useRef } from "react";
+import SpeakerCard from "./SpeakerCard";
+import type { ReviewPayload, SpeakerReview } from "@/lib/reviewTypes";
+
+export default function SpeakerReviewPanel({
+  review, onPlay, onSpeakerChanged, onMerged, notice,
+}: {
+  review: ReviewPayload;
+  /** Seeks the meeting player; unused when the review has its own audio file. */
+  onPlay: (start: number) => void;
+  onSpeakerChanged: (r: SpeakerReview) => void;
+  onMerged: (pending: boolean) => void;
+  notice?: React.ReactNode;
+}) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+
+  function play(start: number) {
+    const a = audioRef.current;
+    if (review.audioUrl && a) {
+      a.currentTime = start;
+      void a.play();
+    } else {
+      onPlay(start);
+    }
+  }
+
+  const labels = review.speakers.map((s) => s.label);
+  return (
+    <div className="reviewPanel">
+      {review.audioUrl && <audio ref={audioRef} src={review.audioUrl} controls preload="metadata" />}
+      {notice}
+      {review.pendingMerges.length > 0 && (
+        <p className="reviewPending">
+          Merges waiting for approval:{" "}
+          {review.pendingMerges.map((m) => `${m.sourceLabel} into ${m.targetLabel}`).join(", ")}
+        </p>
+      )}
+      {review.speakers.map((s) => (
+        <SpeakerCard
+          key={s.label}
+          meetingId={review.meetingId}
+          speaker={s}
+          otherLabels={labels.filter((l) => l !== s.label)}
+          onPlay={play}
+          onChanged={onSpeakerChanged}
+          onMerged={onMerged}
+        />
+      ))}
+    </div>
+  );
+}

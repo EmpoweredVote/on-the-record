@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import AdminGate from "@/components/AdminGate";
 import MeetingView from "@/app/meetings/[meetingId]/MeetingView";
@@ -10,6 +10,11 @@ import {
   fetchAdminMeeting, fetchAdminSegments, fetchAdminSummary, fetchAdminVotes,
   promoteMeeting, archiveMeeting,
 } from "@/lib/adminQueries";
+import { approve, fetchReview } from "@/lib/reviewQueries";
+import { nextActionForApprove } from "@/lib/speakerCard";
+import type { ReviewPayload, SpeakerReview } from "@/lib/reviewTypes";
+import type { PlayerAdapter } from "@/app/meetings/[meetingId]/players/adapter";
+import SpeakerReviewPanel from "./SpeakerReviewPanel";
 import type { Meeting, Segment, MeetingSummary, Vote } from "@/lib/types";
 
 function Review({ id }: { id: string }) {
@@ -19,6 +24,64 @@ function Review({ id }: { id: string }) {
   const [votes, setVotes] = useState<Vote[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "notfound" | "error">("loading");
   const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<"transcript" | "review">("transcript");
+  const [review, setReview] = useState<ReviewPayload | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [notices, setNotices] = useState<string[]>([]);
+  const [gateVerdict, setGateVerdict] = useState<{ verdict: string | null; publish: boolean } | null>(null);
+  const [duplicates, setDuplicates] = useState<Record<string, string[]> | null>(null);
+  const playerRef = useRef<PlayerAdapter | null>(null);
+  const onPlayerReady = useCallback((a: PlayerAdapter) => { playerRef.current = a; }, []);
+
+  const loadReview = useCallback(async () => {
+    setReviewError(null);
+    try {
+      setReview(await fetchReview(id));
+    } catch (e) {
+      setReviewError(e instanceof Error ? e.message : "Could not load the review.");
+    }
+  }, [id]);
+
+  useEffect(() => {
+    if (mode === "review" && !review) loadReview();
+  }, [mode, review, loadReview]);
+
+  function onSpeakerChanged(r: SpeakerReview) {
+    setReview((prev) => prev && {
+      ...prev,
+      speakers: prev.speakers.map((s) => (s.label === r.label ? { ...s, review: r } : s)),
+    });
+  }
+
+  function onMerged(pending: boolean) {
+    setNotices([pending ? "Merge recorded. An admin will apply it on approval." : "Speakers merged."]);
+    loadReview();
+  }
+
+  function playClip(start: number) {
+    playerRef.current?.seekTo(start);
+  }
+
+  async function runApprove(publish: boolean, forceGate = false) {
+    setBusy(true);
+    setNotices([]);
+    setGateVerdict(null);
+    setDuplicates(null);
+    try {
+      const next = nextActionForApprove(await approve(id, { publish, forceGate }));
+      if (next.kind === "done") setNotices(["Approved.", ...next.notices]);
+      else if (next.kind === "confirmGate") setGateVerdict({ verdict: next.verdict, publish });
+      else setDuplicates(next.groups);
+      if (next.kind === "done") {
+        await loadReview();
+        if (publish) { await load(); }
+      }
+    } catch (e) {
+      setNotices([e instanceof Error ? e.message : "Approve failed."]);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const load = useCallback(async () => {
     setState("loading");
@@ -55,15 +118,68 @@ function Review({ id }: { id: string }) {
 
   const actionBar = (
     <>
-      <Link href="/admin/floor">← Queue</Link>
+      <Link href="/admin/review">← Back</Link>
       <span>Status: {meeting!.status}</span>
-      <button disabled={busy} onClick={() => act(promoteMeeting, "Promote")}>Promote to live</button>
-      <button disabled={busy} onClick={() => act(archiveMeeting, "Archive")}>Archive</button>
+      <span className="modeToggle" role="group" aria-label="View">
+        <button type="button" aria-pressed={mode === "transcript"} onClick={() => setMode("transcript")}>Transcript</button>
+        <button type="button" aria-pressed={mode === "review"} onClick={() => setMode("review")}>Review</button>
+      </span>
+      {mode === "review" && review?.viewerIsAdmin && (
+        <>
+          <button disabled={busy} onClick={() => runApprove(true)}>Approve &amp; publish</button>
+          <button disabled={busy} onClick={() => runApprove(false)}>Approve (keep draft)</button>
+        </>
+      )}
+      {mode === "review" && review && !review.viewerIsAdmin && (
+        <button disabled={busy} onClick={() => setNotices(["Saved. An admin will approve."])}>Submit for approval</button>
+      )}
+      {mode === "transcript" && (
+        <>
+          <button disabled={busy} onClick={() => act(promoteMeeting, "Promote")}>Promote to live</button>
+          <button disabled={busy} onClick={() => act(archiveMeeting, "Archive")}>Archive</button>
+        </>
+      )}
     </>
+  );
+
+  const notice = (
+    <>
+      {notices.map((n, i) => <p key={i} className="reviewNotice" role="status">{n}</p>)}
+      {gateVerdict && (
+        <div className="reviewNotice" role="alert">
+          <p>Quality check blocked publishing. Verdict: {gateVerdict.verdict ?? "unknown"}.</p>
+          <button disabled={busy} onClick={() => runApprove(gateVerdict.publish, true)}>Publish anyway</button>
+        </div>
+      )}
+      {duplicates && (
+        <div className="reviewNotice" role="alert">
+          <p>Some speakers share a name. Merge them or rename:</p>
+          <ul>
+            {Object.entries(duplicates).map(([n, labels]) => <li key={n}>{n}: {labels.join(", ")}</li>)}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+
+  const sidePanel = mode !== "review" ? undefined : reviewError ? (
+    <div className="adminError"><p>Could not load the review ({reviewError}).</p><button onClick={loadReview}>Retry</button></div>
+  ) : !review ? (
+    <p>Loading…</p>
+  ) : (
+    <SpeakerReviewPanel
+      review={review}
+      onPlay={playClip}
+      onSpeakerChanged={onSpeakerChanged}
+      onMerged={onMerged}
+      notice={notice}
+    />
   );
 
   return (
     <MeetingView
+      onPlayerReady={onPlayerReady}
+      sidePanel={sidePanel}
       meeting={meeting!}
       segments={segments}
       outline={buildOutline(summary?.sections)}
