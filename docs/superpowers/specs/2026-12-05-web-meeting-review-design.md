@@ -1,6 +1,6 @@
 # Web meeting review — fix speakers in the browser, learn voices in the cloud (design)
 
-Date: 2026-12-05 · Status: design agreed with Chris 2026-12-05; written spec awaiting his approval · Owner: Chris
+Date: 2026-12-05 · Status: approved by Chris 2026-12-05 (Phases 1–2 designed here; Phase 3 scoped, to be designed separately) · Owner: Chris
 Repos: `on-the-record` (pipeline, `web/` admin pages, `gui/`) + `ev-accounts` (`backend/` API, migrations)
 Related:
 - `2026-09-11-house-floor-weekly-automation-design.md` (weekly floor run, drafts)
@@ -51,8 +51,10 @@ The fix Chris wants is long-term, not a stopgap:
    still be named in the transcript. Chris noted some commenters appear every
    week; a later change may learn a commenter's voice **only with that person's
    recorded consent** (see Later).
-6. **Moving meeting *processing* off the Mac is a separate, later project.**
-   This design makes it possible (profiles in the cloud) but does not build it.
+6. **End goal: retire the Mac version entirely.** Phases 1–2 remove the Mac from
+   review and voice learning. **Phase 3** removes it from processing. Phase 3 is
+   part of this plan's scope but gets its own design session once Phase 1 is
+   built; Phases 1–2 are prerequisites for it (voice profiles must be in the cloud).
 
 ## Calls made by Claude (Chris may correct)
 
@@ -83,7 +85,8 @@ The fix Chris wants is long-term, not a stopgap:
 - Every change records who made it and when.
 
 **Non-goals (this design)**
-- Running meeting processing in the cloud for non-floor meetings.
+- *Designing* cloud processing for non-floor meetings (Phase 3 is scoped
+  below and designed separately).
 - A volunteer queue / assignment flow.
 - Changing how the pipeline diarizes or transcribes.
 - Learning voices of public commenters.
@@ -301,8 +304,22 @@ the summary, and **only after the names are approved**.
    speakers" command that reads the cloud, so no learning is lost.
 2. **Phase 2 — voices in the cloud.** `voice` schema, pickle migration, pipeline
    reads cloud profiles, approval enrolls, undo. Retire the pickle.
-3. **Then (separate projects):** cloud processing for non-floor meetings;
-   volunteer queue; consent-based learning for regular commenters.
+3. **Phase 3 — retire the Mac (scoped here, designed later).** An admin starts
+   any meeting from the web admin page (paste a link, choose the meeting kind
+   and body) and it is processed in the cloud the way the House-floor run is
+   today, ending in a draft for web review. Known blockers to resolve in its own
+   design:
+   - **YouTube downloads** are often blocked from cloud servers.
+   - **Name research** for suggestions uses the Mac's login; it needs a cloud
+     credential path that passes the CONSTRAINTS.md vendor check.
+   - **The job runner**: GitHub Actions (as floor today) vs. a Render worker vs.
+     Modal end-to-end — a CTO question.
+   - **Repair tools** (`retranscribe_meeting.py`, `relabel_meeting.py`,
+     `republish_all.sh`, redo/reingest) need cloud or admin-page equivalents.
+   - Retiring `gui/`, the local `~/CouncilScribe` folders and the pickle backup.
+   Done when no meeting kind needs the Mac for any step.
+4. **Later (separate projects):** volunteer queue; consent-based learning for
+   regular commenters.
 
 ## Privacy and security
 
@@ -376,7 +393,5 @@ bucket + locked schema); the Mac pickle and GitHub artifacts are retired."
 
 ## Later
 
-- Cloud processing for non-floor meetings (YouTube download blocking and the
-  name-research login are the known blockers).
 - Volunteer queue / assignment.
 - Consent-based voice learning for regular public commenters (`consent_ref`).
