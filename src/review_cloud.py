@@ -163,3 +163,80 @@ def apply_approved_reviews(cur, meeting, meeting_uuid: str) -> dict:
                 seg.speaker_name = display_name
         result["applied"].append(label)
     return result
+
+
+def _fetch_embeddings(base: str, key: str, meeting_uuid: str):
+    """The meeting's embeddings.json from the bucket, or None when absent/unreadable."""
+    url = f"{base}/storage/v1/object/{REVIEW_BUCKET}/{meeting_uuid}/embeddings.json"
+    try:
+        resp = requests.get(
+            url, headers={"Authorization": f"Bearer {key}", "apikey": key}, timeout=120)
+        if resp.status_code >= 400:
+            return None
+        data = resp.json()
+    except (requests.RequestException, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+_ENROLL_SQL = """
+SELECT r.meeting_id, m.slug, r.label, r.display_name,
+       r.politician_id, r.politician_slug, r.local_slug,
+       lp.role, r.speaker_status, r.learn_voice,
+       (SELECT count(*) FROM meetings.segments s
+          JOIN meetings.speakers sp ON sp.id = s.speaker_id
+         WHERE sp.meeting_id = r.meeting_id AND sp.label = r.label)
+FROM meetings.speaker_reviews r
+JOIN meetings.meetings m ON m.id = r.meeting_id
+LEFT JOIN meetings.local_people lp ON lp.slug = r.local_slug
+WHERE r.status = 'approved' AND r.learn_voice
+"""
+
+
+def fetch_approved_for_enroll(since: str | None, conn=None) -> list[dict]:
+    """Approved, learn_voice reviews with their meeting's bucket embedding.
+
+    Each dict carries ``embedding`` (list, may hold nulls) or None when the
+    meeting's embeddings.json or that label is missing. A missing
+    speaker_reviews table means nothing to enroll.
+    """
+    import psycopg2.errors
+
+    own = conn is None
+    if own:
+        import psycopg2
+        from src.publish import _require_db_url
+        conn = psycopg2.connect(_require_db_url())
+    try:
+        sql, params = _ENROLL_SQL, None
+        if since:
+            sql += " AND r.approved_at >= %s"
+            params = (since,)
+        cur = conn.cursor()
+        try:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+        except psycopg2.errors.UndefinedTable:
+            conn.rollback()
+            print("  meetings.speaker_reviews does not exist yet; nothing to enroll.")
+            return []
+    finally:
+        if own:
+            conn.close()
+
+    base, key = _config()
+    cache: dict[str, dict | None] = {}
+    out: list[dict] = []
+    for (mid, slug, label, name, pid, pslug, lslug, role, status, learn, segs) in rows:
+        mid = str(mid)
+        if mid not in cache:
+            cache[mid] = _fetch_embeddings(base, key, mid)
+        emb = (cache[mid] or {}).get(label)
+        out.append({
+            "meeting_uuid": mid, "meeting_slug": slug, "label": label,
+            "display_name": name,
+            "politician_id": str(pid) if pid else None, "politician_slug": pslug,
+            "local_slug": lslug, "local_role": role, "speaker_status": status,
+            "learn_voice": bool(learn), "seg_count": int(segs or 0), "embedding": emb,
+        })
+    return out

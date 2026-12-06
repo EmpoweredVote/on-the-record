@@ -4207,6 +4207,11 @@ Environment Variables:
                         help="Apply approved links from a bulk-relink review file: relink "
                              "transcripts, fold voice profiles, re-publish (auto-resolving "
                              "debate race_id), and optionally redeploy")
+    parser.add_argument("--enroll-approved", action="store_true",
+                        help="Temporary bridge: enroll voices of web-approved speaker reviews "
+                             "(learn_voice, eligible by rule) into the local profile DB")
+    parser.add_argument("--since", metavar="YYYY-MM-DD", default=None,
+                        help="With --enroll-approved: only reviews approved on/after this date")
     parser.add_argument("--out", metavar="PATH", default="bulk_relink_review.yaml",
                         help="Output path for --bulk-relink-scan (default: ./bulk_relink_review.yaml)")
     parser.add_argument("--republish-all", action="store_true",
@@ -4571,6 +4576,14 @@ def main():
 
     if args.bulk_relink_apply:
         _bulk_relink_apply(args)
+        return
+
+    if args.enroll_approved:
+        from src.voice_policy import enroll_approved
+        c = enroll_approved(args.since)
+        print(f"  enrolled: {c['enrolled']}  skipped-by-rule: {c['skipped_by_rule']}  "
+              f"skipped-bad-vector: {c['skipped_bad_vector']}  "
+              f"already-enrolled: {c['already_enrolled']}")
         return
 
     if args.republish_all:
