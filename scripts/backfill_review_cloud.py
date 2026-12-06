@@ -21,6 +21,8 @@ import json
 import sys
 from pathlib import Path
 
+import psycopg2
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.review_cloud import ReviewUploadError  # noqa: E402  (no env needed at import)
@@ -74,13 +76,16 @@ def _has_identity(identity: dict) -> bool:
 
 
 def classify_meeting(local_speakers: dict, db_speakers: dict, db_status: str) -> dict[str, str]:
-    """Per published label: approved | proposed | unreviewed."""
+    """Per published label: approved | proposed | unreviewed.
+
+    Only a ``published`` meeting can be approved (allow-list: status has no CHECK
+    constraint and also holds values such as 'scheduled' and 'draft')."""
     out: dict[str, str] = {}
     for label, db_ident in db_speakers.items():
         local = local_speakers.get(label)
         if local is None or not _has_identity(local):
             out[label] = "unreviewed"
-        elif db_status != "draft" and _key(local) == _key(db_ident):
+        elif db_status == "published" and _key(local) == _key(db_ident):
             out[label] = "approved"
         else:
             out[label] = "proposed"
@@ -109,8 +114,8 @@ def _db_speakers(cur, meeting_uuid) -> dict:
     }
 
 
-def _seed(cur, meeting_uuid, label, status, ident) -> None:
-    now_actor = status in ("proposed", "approved")
+def _seed(cur, meeting_uuid, label, status, ident) -> bool:
+    """Insert one row; True if it was inserted, False if already present."""
     cur.execute(
         """
         INSERT INTO meetings.speaker_reviews
@@ -124,16 +129,19 @@ def _seed(cur, meeting_uuid, label, status, ident) -> None:
         (
             meeting_uuid, label, status, ident["speaker_status"], ident["display_name"],
             ident["politician_id"], ident["politician_slug"], ident["local_slug"],
-            BACKFILL_ACTOR if status == "proposed" else None, status == "proposed",
+            BACKFILL_ACTOR if status != "unreviewed" else None, status != "unreviewed",
             BACKFILL_ACTOR if status == "approved" else None, status == "approved",
         ),
     )
+    return cur.rowcount == 1
 
 
-def backfill(cur, meetings_dir: Path, *, apply: bool, upload_files, upload_audio,
+def backfill(conn, meetings_dir: Path, *, apply: bool, upload_files, upload_audio,
              only: str | None = None, limit: int | None = None) -> dict:
-    summary = {"meetings": 0, "files": 0, "audio": 0, "skipped": [],
-               "counts": {"approved": 0, "proposed": 0, "unreviewed": 0}}
+    summary = {"meetings": 0, "files": 0, "audio": 0, "skipped": [], "warnings": [],
+               "counts": {"approved": 0, "proposed": 0, "unreviewed": 0},
+               "inserted": {"approved": 0, "proposed": 0, "unreviewed": 0}}
+    cur = conn.cursor()
     done = 0
     for mdir in sorted(p for p in Path(meetings_dir).iterdir() if p.is_dir()):
         slug = mdir.name
@@ -158,7 +166,10 @@ def backfill(cur, meetings_dir: Path, *, apply: bool, upload_files, upload_audio
         db = _db_speakers(cur, meeting_uuid)
         classes = classify_meeting(local, db, db_status)
         audio_path = mdir / "audio.opus"
-        want_audio = audio_source.startswith("/") and audio_path.is_file()
+        local_audio = audio_source.startswith("/")
+        want_audio = local_audio and audio_path.is_file()
+        if local_audio and not want_audio:
+            summary["warnings"].append((slug, "audio_source is a local path but audio.opus is missing"))
 
         files_n = audio_n = 0
         if apply:
@@ -178,11 +189,22 @@ def backfill(cur, meetings_dir: Path, *, apply: bool, upload_files, upload_audio
                           if (mdir / n).is_file())
             audio_n = int(want_audio)
 
+        inserted = dict.fromkeys(classes.values() or (), 0)
+        if apply:
+            try:
+                for label, status in classes.items():
+                    ident = local[label] if status == "proposed" else db[label]
+                    if _seed(cur, meeting_uuid, label, status, ident):
+                        inserted[status] += 1
+                conn.commit()
+            except psycopg2.Error as exc:
+                conn.rollback()
+                summary["skipped"].append((slug, f"database error while seeding: {exc}"))
+                continue
         for label, status in classes.items():
-            if apply:
-                ident = local[label] if status == "proposed" else db[label]
-                _seed(cur, meeting_uuid, label, status, ident)
             summary["counts"][status] += 1
+        for status, n in inserted.items():
+            summary["inserted"][status] += n
         summary["meetings"] += 1
         summary["files"] += files_n
         summary["audio"] += audio_n
@@ -196,7 +218,14 @@ def print_summary(summary: dict, apply: bool) -> None:
     print(f"  meetings:      {summary['meetings']}")
     print(f"  review files:  {summary['files']}")
     print(f"  audio uploads: {summary['audio']}")
-    print(f"  approved: {c['approved']}  proposed: {c['proposed']}  unreviewed: {c['unreviewed']}")
+    ins = summary["inserted"]
+    for status in ("approved", "proposed", "unreviewed"):
+        line = f"  {status}: {c[status]}"
+        if apply:
+            line += f" (inserted {ins[status]}, already present {c[status] - ins[status]})"
+        print(line)
+    for slug, reason in summary["warnings"]:
+        print(f"  warning {slug}: {reason}")
     print(f"  skipped:       {len(summary['skipped'])}")
     for slug, reason in summary["skipped"]:
         print(f"    - {slug}: {reason}")
@@ -221,11 +250,11 @@ def main(argv=None) -> int:
 
     conn = psycopg2.connect(_require_db_url())
     try:
-        with conn:
-            with conn.cursor() as cur:
-                summary = backfill(
-                    cur, config.MEETINGS_DIR, apply=apply, only=args.only, limit=args.limit,
-                    upload_files=upload_review_files, upload_audio=upload_review_audio)
+        if not apply:
+            conn.set_session(readonly=True)  # enforce zero writes in a dry run
+        summary = backfill(
+            conn, config.MEETINGS_DIR, apply=apply, only=args.only, limit=args.limit,
+            upload_files=upload_review_files, upload_audio=upload_review_audio)
     finally:
         conn.close()
     print_summary(summary, apply)
