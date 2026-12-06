@@ -4583,6 +4583,7 @@ def main():
         c = enroll_approved(args.since)
         print(f"  enrolled: {c['enrolled']}  skipped-by-rule: {c['skipped_by_rule']}  "
               f"skipped-bad-vector: {c['skipped_bad_vector']}  "
+              f"skipped-no-embedding: {c['skipped_no_embedding']}  "
               f"already-enrolled: {c['already_enrolled']}")
         return
 

@@ -68,7 +68,8 @@ def enroll_approved(since: Optional[str]) -> dict:
     from src.enroll import _enroll_mapping, load_profiles, resolve_mapping_enrollment, save_profiles
     from src.models import SpeakerMapping
 
-    counts = {"enrolled": 0, "skipped_by_rule": 0, "skipped_bad_vector": 0, "already_enrolled": 0}
+    counts = {"enrolled": 0, "skipped_by_rule": 0, "skipped_bad_vector": 0,
+              "skipped_no_embedding": 0, "already_enrolled": 0}
     db = load_profiles()
     rosters: dict[str, object] = {}
     for row in fetch_approved_for_enroll(since):
@@ -77,8 +78,12 @@ def enroll_approved(since: Optional[str]) -> dict:
                           bool(row.get("learn_voice"))):
             counts["skipped_by_rule"] += 1
             continue
+        if row.get("embedding") is None:
+            counts["skipped_no_embedding"] += 1
+            continue
         if not _usable_vector(row.get("embedding")):
             counts["skipped_bad_vector"] += 1
+            print(f"  [enroll] {row['meeting_slug']}/{row['label']}: non-finite or empty vector")
             continue
         slug = row["meeting_slug"]
         if slug not in rosters:
@@ -96,6 +101,12 @@ def enroll_approved(since: Optional[str]) -> dict:
         prof = db.profiles.get(key)
         if prof is not None and slug in getattr(prof, "meetings_seen", []):
             counts["already_enrolled"] += 1
+            continue
+        existing = prof.embeddings[0].vector if prof is not None and prof.embeddings else None
+        if existing is not None and len(row["embedding"]) != len(existing):
+            counts["skipped_bad_vector"] += 1
+            print(f"  [enroll] {slug}/{row['label']}: vector length {len(row['embedding'])} "
+                  f"!= profile's {len(existing)}")
             continue
         _enroll_mapping(db, mapping, np.array(row["embedding"], dtype=float), slug,
                         int(row.get("seg_count") or 0), roster=roster)

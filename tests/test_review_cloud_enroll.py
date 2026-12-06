@@ -57,10 +57,12 @@ def test_missing_table_means_nothing(monkeypatch, capsys):
     assert "speaker_reviews" in capsys.readouterr().out
 
 
-def test_missing_embeddings_file_gives_none(monkeypatch):
+def test_missing_embeddings_file_gives_none(monkeypatch, capsys):
     monkeypatch.setenv("SUPABASE_URL", "https://x.test")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "k")
     cur = _Cur(rows=[("mu", "s", "L", "J", "pid", None, None, None, None, True, 1)])
-    monkeypatch.setattr(review_cloud.requests, "get", lambda *a, **k: _Resp(404, None))
+    monkeypatch.setattr(review_cloud.requests, "get", lambda *a, **k: _Resp(403, None))
     out = review_cloud.fetch_approved_for_enroll(None, conn=_Conn(cur))
     assert out[0]["embedding"] is None
+    assert out[0]["embedding_error"] == "HTTP 403"
+    assert "HTTP 403" in capsys.readouterr().out

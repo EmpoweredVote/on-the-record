@@ -166,17 +166,21 @@ def apply_approved_reviews(cur, meeting, meeting_uuid: str) -> dict:
 
 
 def _fetch_embeddings(base: str, key: str, meeting_uuid: str):
-    """The meeting's embeddings.json from the bucket, or None when absent/unreadable."""
+    """(embeddings dict or None, error text or None) for one meeting's bucket file."""
     url = f"{base}/storage/v1/object/{REVIEW_BUCKET}/{meeting_uuid}/embeddings.json"
     try:
         resp = requests.get(
             url, headers={"Authorization": f"Bearer {key}", "apikey": key}, timeout=120)
         if resp.status_code >= 400:
-            return None
+            return None, f"HTTP {resp.status_code}"
         data = resp.json()
-    except (requests.RequestException, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    except requests.RequestException as exc:
+        return None, f"network error: {exc}"
+    except ValueError as exc:
+        return None, f"bad JSON: {exc}"
+    if not isinstance(data, dict):
+        return None, "embeddings.json is not an object"
+    return data, None
 
 
 _ENROLL_SQL = """
@@ -225,18 +229,22 @@ def fetch_approved_for_enroll(since: str | None, conn=None) -> list[dict]:
             conn.close()
 
     base, key = _config()
-    cache: dict[str, dict | None] = {}
+    cache: dict[str, tuple] = {}
     out: list[dict] = []
     for (mid, slug, label, name, pid, pslug, lslug, role, status, learn, segs) in rows:
         mid = str(mid)
         if mid not in cache:
             cache[mid] = _fetch_embeddings(base, key, mid)
-        emb = (cache[mid] or {}).get(label)
+            if cache[mid][1]:
+                print(f"  [enroll] meeting {slug}: embeddings unavailable ({cache[mid][1]})")
+        data, err = cache[mid]
+        emb = (data or {}).get(label)
         out.append({
             "meeting_uuid": mid, "meeting_slug": slug, "label": label,
             "display_name": name,
             "politician_id": str(pid) if pid else None, "politician_slug": pslug,
             "local_slug": lslug, "local_role": role, "speaker_status": status,
             "learn_voice": bool(learn), "seg_count": int(segs or 0), "embedding": emb,
+            "embedding_error": err,
         })
     return out

@@ -61,8 +61,8 @@ def test_enroll_approved_counts_and_idempotent(temp_profiles, monkeypatch):
     monkeypatch.setattr(voice_policy, "fetch_approved_for_enroll", lambda since: rows)
     monkeypatch.setattr(voice_policy, "_load_roster_for_slug", lambda slug: None)
     first = voice_policy.enroll_approved(None)
-    assert first == {"enrolled": 1, "skipped_by_rule": 1, "skipped_bad_vector": 2,
-                     "already_enrolled": 0}
+    assert first == {"enrolled": 1, "skipped_by_rule": 1, "skipped_bad_vector": 1,
+                     "skipped_no_embedding": 1, "already_enrolled": 0}
     second = voice_policy.enroll_approved(None)
     assert second["enrolled"] == 0 and second["already_enrolled"] == 1
     from src.enroll import load_profiles
@@ -74,3 +74,28 @@ def test_non_finite_vector_rejected():
     assert not voice_policy._usable_vector([0.1, float("nan")])
     assert not voice_policy._usable_vector([])
     assert voice_policy._usable_vector(np.array([0.1, 0.2]))
+
+
+def test_infinity_in_vector_rejected():
+    assert not voice_policy._usable_vector([0.1, float("inf")])
+    assert not voice_policy._usable_vector([0.1, float("-inf")])
+
+
+def test_local_person_without_local_people_row_enrolls():
+    assert may_enroll(None, None, "jane-doe", None, True)
+
+
+def test_dimension_mismatch_not_enrolled(temp_profiles, monkeypatch, capsys):
+    from src.enroll import EmbeddingRecord, ProfileDB, StoredProfile, load_profiles, save_profiles
+    db = ProfileDB()
+    db.profiles["essentials:pol-1"] = StoredProfile(
+        speaker_id="essentials:pol-1", display_name="Jane Doe",
+        embeddings=[EmbeddingRecord(np.zeros(4), "old-meeting", 1)],
+        meetings_seen=["old-meeting"])
+    save_profiles(db)
+    monkeypatch.setattr(voice_policy, "fetch_approved_for_enroll", lambda since: [_row("S0")])
+    monkeypatch.setattr(voice_policy, "_load_roster_for_slug", lambda slug: None)
+    c = voice_policy.enroll_approved(None)
+    assert c["enrolled"] == 0 and c["skipped_bad_vector"] == 1
+    assert "length 3" in capsys.readouterr().out
+    assert len(load_profiles().profiles["essentials:pol-1"].embeddings) == 1
