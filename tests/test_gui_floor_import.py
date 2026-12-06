@@ -143,3 +143,22 @@ def test_floor_import_rejects_unsafe_slug(monkeypatch, tmp_meetings_dir):
     # Re-renders the list with an error rather than 500ing, and never imports.
     assert resp.status_code == 200
     assert "called" not in calls
+
+
+def test_import_session_names_the_repo_on_every_gh_call(tmp_path, monkeypatch):
+    # Regression: the download runs with cwd = a temp dir (not a git checkout),
+    # so a gh call without -R fails with "not a git repository" and every
+    # import reported "not found". Each gh call must name the repo itself.
+    meetings = tmp_path / "meetings"; meetings.mkdir()
+    monkeypatch.setattr(fi, "_download_root", lambda: tmp_path / "dl")
+    calls = []
+    inner = _fake_gh(tmp_path / "dl")
+
+    def spy(cmd, *a, **k):
+        calls.append(cmd)
+        return inner(cmd, *a, **k)
+
+    fi.import_session("2026-09-03-house-floor", meetings, runner=spy)
+    assert calls
+    for cmd in calls:
+        assert cmd[cmd.index("-R") + 1] == fi._REPO, cmd
