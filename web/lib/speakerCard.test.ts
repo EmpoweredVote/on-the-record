@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   acceptSuggestionFlow, clipStart, clipsToShow, mergeFlow, mergeNeedsConfirm,
-  nextActionForApprove, shouldSearch, showLearnToggle, statusChip,
+  nextActionForApprove, searchFailed, shouldSearch, showLearnToggle, statusChip,
 } from "./speakerCard";
 import type { ReviewSpeaker, SpeakerReview } from "./reviewTypes";
 
@@ -94,6 +94,18 @@ describe("speaker card logic", () => {
       .toEqual({ kind: "confirmGate", verdict: "fail" });
     expect(nextActionForApprove({ ok: false, code: "DUPLICATE_NAMES", groups: { Sam: ["A", "B"] } }))
       .toEqual({ kind: "duplicates", groups: { Sam: ["A", "B"] } });
+  });
+
+  it("unknown refusal codes become a failed action, never a crash", () => {
+    expect(nextActionForApprove({ ok: false, code: "SOMETHING_NEW" } as never))
+      .toEqual({ kind: "failed", code: "SOMETHING_NEW" });
+    expect(nextActionForApprove({ ok: false, code: "DUPLICATE_NAMES" } as never))
+      .toEqual({ kind: "failed", code: "DUPLICATE_NAMES" });
+  });
+
+  it("detects a failed search", () => {
+    expect(searchFailed([{ status: "fulfilled", value: 1 }, { status: "rejected", reason: 1 }])).toBe(true);
+    expect(searchFailed([{ status: "fulfilled", value: 1 }])).toBe(false);
   });
 
   it("search needs two characters", () => {

@@ -31,7 +31,18 @@ function Review({ id }: { id: string }) {
   const [gateVerdict, setGateVerdict] = useState<{ verdict: string | null; publish: boolean } | null>(null);
   const [duplicates, setDuplicates] = useState<Record<string, string[]> | null>(null);
   const playerRef = useRef<PlayerAdapter | null>(null);
-  const onPlayerReady = useCallback((a: PlayerAdapter) => { playerRef.current = a; }, []);
+  const pendingClip = useRef<number | null>(null);
+  const startClip = (a: PlayerAdapter, start: number) => {
+    a.seekTo(start);
+    a.play?.();
+  };
+  const onPlayerReady = useCallback((a: PlayerAdapter) => {
+    playerRef.current = a;
+    if (pendingClip.current !== null) {
+      startClip(a, pendingClip.current);
+      pendingClip.current = null;
+    }
+  }, []);
 
   const loadReview = useCallback(async () => {
     setReviewError(null);
@@ -56,10 +67,16 @@ function Review({ id }: { id: string }) {
   function onMerged(pending: boolean) {
     setNotices([pending ? "Merge recorded. An admin will apply it on approval." : "Speakers merged."]);
     loadReview();
+    if (!pending) load();
   }
 
   function playClip(start: number) {
-    playerRef.current?.seekTo(start);
+    if (playerRef.current) {
+      startClip(playerRef.current, start);
+    } else {
+      pendingClip.current = start;
+      setNotices(["Player not ready. The clip will play when it loads."]);
+    }
   }
 
   async function runApprove(publish: boolean, forceGate = false) {
@@ -71,11 +88,9 @@ function Review({ id }: { id: string }) {
       const next = nextActionForApprove(await approve(id, { publish, forceGate }));
       if (next.kind === "done") setNotices(["Approved.", ...next.notices]);
       else if (next.kind === "confirmGate") setGateVerdict({ verdict: next.verdict, publish });
-      else setDuplicates(next.groups);
-      if (next.kind === "done") {
-        await loadReview();
-        if (publish) { await load(); }
-      }
+      else if (next.kind === "duplicates") setDuplicates(next.groups);
+      else setNotices([`Could not approve: ${next.code}`]);
+      if (next.kind === "done") await Promise.all([loadReview(), load()]);
     } catch (e) {
       setNotices([e instanceof Error ? e.message : "Approve failed."]);
     } finally {

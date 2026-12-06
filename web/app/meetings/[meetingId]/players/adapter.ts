@@ -6,4 +6,6 @@ export interface PlayerAdapter {
   seekTo(seconds: number): void;
   getCurrentTime(): number;
   isPlaying(): boolean;
+  /** Start playback without seeking. Optional: only players whose seekTo does not already play. */
+  play?(): void;
 }

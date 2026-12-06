@@ -59,7 +59,8 @@ export async function mergeFlow(
 export type ApproveNext =
   | { kind: "done"; notices: string[] }
   | { kind: "confirmGate"; verdict: string | null }
-  | { kind: "duplicates"; groups: Record<string, string[]> };
+  | { kind: "duplicates"; groups: Record<string, string[]> }
+  | { kind: "failed"; code: string };
 
 export function nextActionForApprove(r: ApproveResult): ApproveNext {
   if (r.ok) {
@@ -69,5 +70,12 @@ export function nextActionForApprove(r: ApproveResult): ApproveNext {
     return { kind: "done", notices };
   }
   if (r.code === "GATE_BLOCKED") return { kind: "confirmGate", verdict: r.verdict };
-  return { kind: "duplicates", groups: r.groups };
+  if (r.code === "DUPLICATE_NAMES" && r.groups && typeof r.groups === "object") {
+    return { kind: "duplicates", groups: r.groups };
+  }
+  return { kind: "failed", code: String((r as { code?: unknown }).code ?? "UNKNOWN") };
 }
+
+/** True when either of the two parallel name searches rejected. */
+export const searchFailed = (results: PromiseSettledResult<unknown>[]): boolean =>
+  results.some((r) => r.status === "rejected");

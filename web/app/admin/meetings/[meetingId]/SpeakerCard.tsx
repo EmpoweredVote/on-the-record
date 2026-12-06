@@ -11,7 +11,7 @@ import type {
 } from "@/lib/reviewTypes";
 import {
   acceptSuggestionFlow, clipStart, clipsToShow, mergeFlow, shouldSearch,
-  showLearnToggle, shownName, statusChip,
+  searchFailed, showLearnToggle, shownName, statusChip,
 } from "@/lib/speakerCard";
 
 function fmt(sec: number): string {
@@ -36,19 +36,25 @@ export default function SpeakerCard({
   const [locals, setLocals] = useState<LocalPersonHit[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [searchError, setSearchError] = useState(false);
 
   const label = speaker.label;
   const name = shownName(speaker);
 
   useEffect(() => {
+    setSearchError(false);
     if (!shouldSearch(query)) { setPols([]); setLocals([]); return; }
     const q = query.trim();
+    let stale = false;
     const t = setTimeout(async () => {
-      const [p, l] = await Promise.allSettled([searchPoliticians(q), searchLocalPeople(q)]);
+      const results = await Promise.allSettled([searchPoliticians(q), searchLocalPeople(q)]);
+      if (stale) return;
+      const [p, l] = results;
       setPols(p.status === "fulfilled" ? p.value : []);
       setLocals(l.status === "fulfilled" ? l.value : []);
+      setSearchError(searchFailed(results));
     }, 250);
-    return () => clearTimeout(t);
+    return () => { stale = true; clearTimeout(t); };
   }, [query]);
 
   async function run(fn: () => Promise<SpeakerReview | void>) {
@@ -64,7 +70,7 @@ export default function SpeakerCard({
     }
   }
 
-  const picked = () => { setQuery(""); setPols([]); setLocals([]); };
+  const picked = () => { setSearchError(false); setQuery(""); setPols([]); setLocals([]); };
 
   async function doMerge(target: string) {
     setBusy(true);
@@ -130,6 +136,7 @@ export default function SpeakerCard({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
+        {searchError && <p className="speakerCardMeta" role="alert">Search failed. Try again.</p>}
         {shouldSearch(query) && (
           <ul className="speakerCardResults">
             {pols.map((p) => (

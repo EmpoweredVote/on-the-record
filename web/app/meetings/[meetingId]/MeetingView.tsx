@@ -356,10 +356,9 @@ export default function MeetingView({
         )}
       </div>
 
-      {sidePanel ? (
-        <div className="transcriptPane">{sidePanel}</div>
-      ) : (
-      <div className="transcriptPane" ref={listRef}>
+      {sidePanel ? <div className="transcriptPane">{sidePanel}</div> : null}
+      {/* Stays mounted (hidden) in review mode so the scroll listeners above survive. */}
+      <div className="transcriptPane" ref={listRef} hidden={!!sidePanel}>
         {segments.map((seg, i) => (
           <div
             key={seg.segment_id}
@@ -406,7 +405,6 @@ export default function MeetingView({
           </div>
         ))}
       </div>
-      )}
     </div>
   );
 }
