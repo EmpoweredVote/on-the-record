@@ -43,6 +43,16 @@ def _format_ts(seconds: float) -> str:
 # Transcript formatting helpers
 # ---------------------------------------------------------------------------
 
+NO_TAG_IN_TITLES = (
+    'Section titles must never contain speaker tags like [[SPEAKER_03]] or the word '
+    '"unnamed"; use topic words instead.'
+)
+
+MEMBER_NAME_INSTRUCTION = (
+    'List members by the name in parentheses after the tag, never the tag itself '
+    'and never "unnamed".'
+)
+
 TAG_INSTRUCTION = (
     "Refer to every speaker only by their tag exactly as written, for example "
     "[[SPEAKER_03]]. Never write a speaker's name or a description such as "
@@ -68,6 +78,30 @@ def untagged_speaker_mentions(text: str, names: list[str]) -> list[str]:
         if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", outside, re.IGNORECASE):
             found.append(name)
     return found
+
+
+UNIDENTIFIED_SPEAKER = "Unidentified speaker"
+
+
+def speaker_names_by_label(meeting: Meeting) -> dict[str, str]:
+    """label -> display name, from meeting.speakers then segments."""
+    names = {}
+    for seg in meeting.segments:
+        if seg.speaker_name:
+            names.setdefault(seg.speaker_label, seg.speaker_name)
+    for label, m in meeting.speakers.items():
+        if getattr(m, "speaker_name", None):
+            names[label] = m.speaker_name
+    return names
+
+
+def resolve_speaker_tags(text: str, names_by_label: dict[str, str]) -> str:
+    """Replace each [[LABEL]] with that label's name, else "Unidentified speaker"."""
+    return re.sub(
+        r"\[\[([^\]]*)\]\]",
+        lambda m: names_by_label.get(m.group(1).strip()) or UNIDENTIFIED_SPEAKER,
+        text or "",
+    )
 
 
 def _condensed_transcript(segments: list[Segment], max_chars_per_seg: int = 120) -> str:
@@ -175,6 +209,7 @@ def _full_section_transcript(segments: list[Segment], start: int, end: int) -> s
 
 _CLASSIFY_SYSTEM = """You are an expert at analyzing {subject} transcripts.
 Your job is to identify the structural sections of the meeting from the transcript.
+""" + NO_TAG_IN_TITLES + """
 
 Section types:
 - opening: Call to order, procedural opening
@@ -333,6 +368,7 @@ Do not start with "## ..." or "# ..." — the title is added separately.
 
 
 _EXTRACT_ROLL_CALL_SYSTEM = """You are extracting roll call information from a {subject} transcript.
+""" + MEMBER_NAME_INSTRUCTION + """
 
 Respond with ONLY valid JSON:
 {
@@ -345,6 +381,7 @@ If you can't determine attendance clearly, include your best interpretation and 
 
 
 _EXTRACT_VOTE_SYSTEM = """You are extracting vote information from a {subject} transcript section.
+""" + MEMBER_NAME_INSTRUCTION + """
 
 Respond with ONLY valid JSON:
 {
@@ -522,6 +559,7 @@ Respond with ONLY valid JSON:
 # ---------------------------------------------------------------------------
 
 _INTERVIEW_CLASSIFY_SYSTEM = """You are analyzing a media interview transcript.
+""" + NO_TAG_IN_TITLES + """
 Identify the main topics or question clusters discussed. For each topic, provide:
 - type: always "topic"
 - title: a short descriptive label for what was discussed (e.g. "Tax Policy", "Immigration")
@@ -539,7 +577,7 @@ Do not editorialize. Attribute all claims to the speaker.
 """ + TAG_INSTRUCTION
 
 _INTERVIEW_EXECUTIVE_SYSTEM = """You are writing an executive summary of a media interview.
-Open with: "In an interview with [outlet], [subject name] discussed..."
+Open with: "In an interview with [outlet], [the subject's tag] discussed..." (use the subject's tag, never their name).
 Then 2-3 sentences covering the main topics.
 Then extract 3-5 key claims or commitments the subject made as bullet points.
 Return JSON: {"executive_summary": "...", "highlights": ["...", "..."]}
