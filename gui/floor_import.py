@@ -65,6 +65,9 @@ class FloorAlreadyLocalError(FloorImportError):
 
 _WORKFLOW = "house-floor-weekly.yml"
 _ARTIFACT = "house-floor-sessions"
+# Named on every gh call: the download runs inside a temp dir that is not a git
+# checkout, where gh cannot infer the repo and fails "not a git repository".
+_REPO = "EmpoweredVote/on-the-record"
 
 
 def _download_root() -> Path:
@@ -85,7 +88,7 @@ def import_session(slug: str, meetings_dir: Path, *, runner=subprocess.run,
         raise FloorAlreadyLocalError(f"{slug} already exists locally; delete it or pass force")
 
     try:
-        listed = runner(["gh", "run", "list", "--workflow", _WORKFLOW,
+        listed = runner(["gh", "run", "list", "-R", _REPO, "--workflow", _WORKFLOW,
                          "--json", "databaseId", "-L", str(max_runs)],
                         capture_output=True, text=True)
     except OSError as e:
@@ -102,7 +105,8 @@ def import_session(slug: str, meetings_dir: Path, *, runner=subprocess.run,
         for rid in run_ids:
             sub = root / str(rid)
             try:
-                got = runner(["gh", "run", "download", str(rid), "-n", _ARTIFACT, "-D", str(rid)],
+                got = runner(["gh", "run", "download", str(rid), "-R", _REPO,
+                              "-n", _ARTIFACT, "-D", str(rid)],
                              capture_output=True, text=True, cwd=str(root))
             except OSError as e:
                 raise FloorImportError(f"gh CLI not available or failed: {e}") from e
