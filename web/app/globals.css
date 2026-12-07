@@ -2331,6 +2331,21 @@ a.skimTs:hover {
   background: var(--accent);
   color: var(--surface);
 }
+/* The admin page has no fixed height (unlike .meetingPage), so the whole page
+   scrolls and a long speaker list carried the player out of view. Pin the
+   media pane on two-column screens so the video stays visible while the
+   reviewer scrolls the speaker cards; its own content (outline, votes)
+   scrolls inside it if it is taller than the window. `overflow-x: clip` on
+   html/body does not create a scroll container, so sticky still works. */
+@media (min-width: 901px) {
+  .meetingLayout--withActionBar .mediaPane {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    max-height: 100vh;
+    overflow-y: auto;
+  }
+}
 .reviewPanel { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.75rem; }
 .reviewPanel audio { width: 100%; }
 .reviewNotice, .reviewPending {
