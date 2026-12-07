@@ -434,9 +434,12 @@ def test_approved_mark_clears_every_identity_link():
         sp.politician_id, sp.politician_slug, sp.local_slug, sp.local_role = "p", "s", "l", "staff"
         cur = _FakeCur([("SPEAKER_00", "approved", status, "Stale", "pid", "slug", "loc")])
         apply_approved_reviews(cur, m, "uuid-1")
+        # The public name is review.py's placeholder, never NULL: NULL made the public page show
+        # the raw label (SPEAKER_34 on 2026-12-03-house-floor).
+        want = "Unidentified Speaker" if status == "unidentified" else "Non-speaker"
         assert (sp.speaker_name, sp.politician_id, sp.politician_slug, sp.local_slug,
-                sp.local_role, sp.speaker_status) == (None, None, None, None, None, status)
-        assert m.segments[0].speaker_name is None
+                sp.local_role, sp.speaker_status) == (want, None, None, None, None, status)
+        assert m.segments[0].speaker_name == want
 
 
 def test_unapproved_review_keeps_last_approved_db_identity():
