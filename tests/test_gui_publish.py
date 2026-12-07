@@ -1,6 +1,19 @@
 from __future__ import annotations
 
+import pytest
+
 import gui.publish_api as pub
+
+# The real lookup, kept before the autouse fixture below replaces it.
+_real_meeting_db_status = pub.meeting_db_status
+
+
+@pytest.fixture(autouse=True)
+def _meeting_already_live(monkeypatch):
+    """Most tests here are about the gate, thumbnail and result shape, not the
+    draft-or-live choice: treat the meeting as already live unless a test says
+    otherwise (see the draft tests below)."""
+    monkeypatch.setattr(pub, "meeting_db_status", lambda mid: "published")
 
 
 class _FakeCursor:
@@ -230,7 +243,7 @@ def test_apply_publish_force_overrides_gate(tagged_meeting_dir, tmp_meetings_dir
     import src.publish as sp
     from src.publish import PublishResult
     monkeypatch.setattr(sp, "publish_meeting",
-                        lambda meeting, body_slug=None: PublishResult(meeting.meeting_id, 12, 3))
+                        lambda meeting, body_slug=None, **k: PublishResult(meeting.meeting_id, 12, 3))
     res = pub.apply_publish("2026-02-04-council", force=True)
     assert res["ok"] is True and res["segments"] == 12 and res["speakers"] == 3
 
@@ -241,7 +254,7 @@ def test_apply_publish_passes_gate(tagged_meeting_dir, tmp_meetings_dir, monkeyp
     import src.publish as sp
     from src.publish import PublishResult
     seen = {}
-    def fake_pub(meeting, body_slug=None):
+    def fake_pub(meeting, body_slug=None, **k):
         seen["body_slug"] = body_slug
         return PublishResult(meeting.meeting_id, 5, 2)
     monkeypatch.setattr(sp, "publish_meeting", fake_pub)
@@ -259,7 +272,7 @@ def test_apply_publish_attaches_thumbnail(tagged_meeting_dir, tmp_meetings_dir, 
     monkeypatch.setattr(pub, "attach_thumbnail",
                         lambda meeting, meeting_dir: order.append("thumb"))
     monkeypatch.setattr(sp, "publish_meeting",
-                        lambda meeting, body_slug=None: order.append("publish")
+                        lambda meeting, body_slug=None, **k: order.append("publish")
                         or PublishResult(meeting.meeting_id, 5, 2))
     res = pub.apply_publish("2026-02-04-council", force=False)
     assert res["ok"] is True
@@ -274,7 +287,7 @@ def test_apply_publish_thumbnail_failure_is_nonfatal(tagged_meeting_dir, tmp_mee
     import src.publish as sp
     from src.publish import PublishResult
     monkeypatch.setattr(sp, "publish_meeting",
-                        lambda meeting, body_slug=None: PublishResult(meeting.meeting_id, 5, 2))
+                        lambda meeting, body_slug=None, **k: PublishResult(meeting.meeting_id, 5, 2))
     # real attach_thumbnail runs (no ffmpeg output in test dir) -> no-op, no crash
     res = pub.apply_publish("2026-02-04-council", force=False)
     assert res["ok"] is True
@@ -342,7 +355,7 @@ def test_apply_publish_surfaces_the_removed_stale_row_count(
     import src.publish as sp
     from src.publish import PublishResult
     monkeypatch.setattr(sp, "publish_meeting",
-                        lambda meeting, body_slug=None:
+                        lambda meeting, body_slug=None, **k:
                         PublishResult(meeting.meeting_id, 5, 2, removed_speakers=1))
     res = pub.apply_publish("2026-02-04-council", force=False)
     assert res["removed_speakers"] == 1
@@ -358,7 +371,7 @@ def test_publish_route_reports_stale_rows_it_removed(
     import src.publish as sp
     from src.publish import PublishResult
     monkeypatch.setattr(sp, "publish_meeting",
-                        lambda meeting, body_slug=None:
+                        lambda meeting, body_slug=None, **k:
                         PublishResult(meeting.meeting_id, 5, 2, removed_speakers=1))
     body = TestClient(create_app()).post("/meetings/2026-02-04-council/publish").text
     assert "1 stale speaker row" in body
@@ -374,6 +387,87 @@ def test_publish_route_says_nothing_about_stale_rows_when_none_were_removed(
     import src.publish as sp
     from src.publish import PublishResult
     monkeypatch.setattr(sp, "publish_meeting",
-                        lambda meeting, body_slug=None: PublishResult(meeting.meeting_id, 5, 2))
+                        lambda meeting, body_slug=None, **k: PublishResult(meeting.meeting_id, 5, 2))
     body = TestClient(create_app()).post("/meetings/2026-02-04-council/publish").text
     assert "stale speaker row" not in body
+
+
+# --- draft or live: speakers are reviewed on the web now (2026-12-07) ---------
+
+
+def _capture_status(monkeypatch):
+    import src.publish as sp
+    from src.publish import PublishResult
+    seen = []
+    monkeypatch.setattr(pub, "_db_url", lambda: "postgres://fake")
+    monkeypatch.setattr(sp, "publish_meeting",
+                        lambda meeting, body_slug=None, status="published", **k:
+                        seen.append(status) or PublishResult(meeting.meeting_id, 5, 2))
+    return seen
+
+
+@pytest.mark.parametrize("db_status, sent_as", [
+    (None, "draft"),            # not in the database yet: a draft for web review
+    ("draft", "draft"),         # a draft stays a draft
+    ("published", "published"), # a live meeting is never hidden by a re-send
+])
+def test_apply_publish_chooses_draft_or_keeps_status(
+    tagged_meeting_dir, tmp_meetings_dir, monkeypatch, db_status, sent_as
+):
+    _publish_meeting_ctx(tagged_meeting_dir, review_status="pass")
+    seen = _capture_status(monkeypatch)
+    monkeypatch.setattr(pub, "meeting_db_status", lambda mid: db_status)
+    res = pub.apply_publish("2026-02-04-council", force=False)
+    assert res["ok"] is True and res["status"] == sent_as
+    assert seen == [sent_as]
+
+
+def test_apply_publish_refuses_when_status_lookup_fails(
+    tagged_meeting_dir, tmp_meetings_dir, monkeypatch
+):
+    # A guess either way is wrong (hide a live meeting, or skip review), so a
+    # failed lookup publishes nothing.
+    _publish_meeting_ctx(tagged_meeting_dir, review_status="pass")
+    seen = _capture_status(monkeypatch)
+    def boom(mid):
+        raise RuntimeError("lookup failed")
+    monkeypatch.setattr(pub, "meeting_db_status", boom)
+    res = pub.apply_publish("2026-02-04-council", force=False)
+    assert res["ok"] is False and res["reason"] == "error" and "lookup failed" in res["error"]
+    assert seen == []
+
+
+def test_meeting_db_status_reads_the_row(monkeypatch):
+    conn = _patch_db(monkeypatch, [("draft",)])
+    assert _real_meeting_db_status("2026-02-04-council") == "draft"
+    sql, params = conn.cursor_obj.executed[0]
+    assert "status" in sql and params == ("2026-02-04-council",)
+
+
+def test_meeting_db_status_none_when_absent(monkeypatch):
+    _patch_db(monkeypatch, [])
+    assert _real_meeting_db_status("ghost") is None
+
+
+def test_meeting_db_status_raises_without_db(monkeypatch):
+    monkeypatch.setattr(pub, "_db_url", lambda: None)
+    with pytest.raises(RuntimeError):
+        _real_meeting_db_status("x")
+
+
+def test_post_publish_says_draft(tagged_meeting_dir, tmp_meetings_dir, monkeypatch):
+    _publish_meeting_ctx(tagged_meeting_dir, review_status="pass")
+    monkeypatch.setattr(pub, "apply_publish", lambda mid, force=False: {
+        "ok": True, "status": "draft", "meeting_id": mid, "segments": 5, "speakers": 2})
+    resp = TestClient(create_app()).post("/meetings/2026-02-04-council/publish", data={})
+    assert "Sent as a draft for web review" in resp.text
+
+
+def test_publish_tab_offers_send_to_web_review_when_new(
+    tagged_meeting_dir, tmp_meetings_dir, monkeypatch
+):
+    _publish_meeting_ctx(tagged_meeting_dir, review_status="pass")
+    monkeypatch.setattr(pub, "meeting_published_id", lambda mid: None)
+    body = TestClient(create_app()).get("/meetings/2026-02-04-council?tab=publish").text
+    assert "Send to web review" in body and "draft" in body
+
