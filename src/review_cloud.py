@@ -117,9 +117,14 @@ def _read_with_savepoint(cur, name: str, sql: str, params) -> list | None:
     return rows
 
 
-def _clear_identity(mapping) -> None:
-    """A marked speaker (unidentified / non_speaker) carries no name and no links."""
-    mapping.speaker_name = None
+# Public names of marked speakers; the same placeholders review.py's mark_unidentified /
+# mark_non_speaker write (and ev-accounts approve.ts). NULL shows the raw label publicly.
+_MARKED_NAME = {"unidentified": "Unidentified Speaker", "non_speaker": "Non-speaker"}
+
+
+def _clear_identity(mapping, speaker_status: str) -> None:
+    """A marked speaker (unidentified / non_speaker) carries no links; its name is the placeholder."""
+    mapping.speaker_name = _MARKED_NAME.get(speaker_status, "Unidentified Speaker")
     mapping.politician_id = None
     mapping.politician_slug = None
     mapping.local_slug = None
@@ -238,7 +243,7 @@ def apply_approved_reviews(cur, meeting, meeting_uuid: str) -> dict:
             result["back_to_draft"] = True
             continue
         if speaker_status:
-            _clear_identity(mapping)
+            _clear_identity(mapping, speaker_status)
         else:
             # local_role belongs to whoever the new run matched; keep it only when the
             # approved person is that same local person.
