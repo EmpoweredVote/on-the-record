@@ -1,7 +1,7 @@
 """Search essentials.races (via DATABASE_URL + psycopg2, like gui.publish_api) and
 compose a human label + a URL slug for a race. Best-effort: when the DB isn't
 configured or a query fails, search returns no results rather than raising —
-mirroring gui.review_api.search_politicians_safe.
+as the retired speaker-link picker did.
 
 The picker used to search `position_name` only, but that column holds no state
 (a federal race is literally "U.S. Representative District 1", one row per state)

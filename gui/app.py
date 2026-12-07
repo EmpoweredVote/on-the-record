@@ -19,9 +19,7 @@ from src import ingest
 from src import resolve
 from src.download import is_ytdlp_url
 
-from gui import floor_import as _floor
 from gui import publish_api
-from gui import review_api
 from gui import runner
 from gui import workspace
 from gui.library import scan_meetings
@@ -129,18 +127,6 @@ class _NoCacheStaticFiles(StaticFiles):
         return response
 
 
-def _log_suggestion_edit(meeting_id: str, label: str, from_suggestion: str, name: str,
-                         identity: tuple[str, str]) -> None:
-    """After an identity form that was pre-filled from a name suggestion saved,
-    log what was kept. Best-effort: logging never breaks the form action."""
-    if from_suggestion.strip() != label:
-        return
-    try:
-        review_api.log_suggestion_edit(meeting_id, label, name, identity=identity)
-    except Exception:
-        pass
-
-
 def create_app() -> FastAPI:
     app = FastAPI(title="CouncilScribe GUI")
     app.mount("/static", _NoCacheStaticFiles(directory=str(_GUI_DIR / "static")), name="static")
@@ -170,30 +156,6 @@ def create_app() -> FastAPI:
             {"meetings": meetings, "event_kinds": list(EVENT_KINDS),
              "batch_counts": bs["counts"], "batch_pending": bs["pending"]},
         )
-
-    @app.get("/floor", response_class=HTMLResponse)
-    def floor_sessions(request: Request, error: str | None = None) -> HTMLResponse:
-        sessions = _floor.list_floor_sessions(config.MEETINGS_DIR)
-        return _templates.TemplateResponse(
-            request, "floor_import.html", {"sessions": sessions, "error": error})
-
-    @app.post("/floor/import")
-    def floor_import_action(request: Request, slug: str = Form(...)):
-        if not is_safe_meeting_id(slug):
-            sessions = _floor.list_floor_sessions(config.MEETINGS_DIR)
-            return _templates.TemplateResponse(
-                request, "floor_import.html",
-                {"sessions": sessions, "error": f"invalid slug: {slug}"}, status_code=200)
-        try:
-            _floor.import_session(slug, config.MEETINGS_DIR)
-        except _floor.FloorAlreadyLocalError:
-            return RedirectResponse(f"/meetings/{slug}", status_code=303)
-        except _floor.FloorImportError as e:
-            sessions = _floor.list_floor_sessions(config.MEETINGS_DIR)
-            return _templates.TemplateResponse(
-                request, "floor_import.html",
-                {"sessions": sessions, "error": str(e)}, status_code=200)
-        return RedirectResponse(f"/meetings/{slug}", status_code=303)
 
     @app.get("/discovery", response_class=HTMLResponse)
     def discovery_page(request: Request, state: str = "", flash: str = "",
@@ -474,7 +436,8 @@ def create_app() -> FastAPI:
 
     @app.get("/meetings/{meeting_id}/review")
     def review_page(meeting_id: str, notice: str = "") -> RedirectResponse:
-        # A one-line result message (e.g. from accept-all) rides along to the shell.
+        # Kept as the landing URL after cleanup/delete/edit. A one-line result
+        # message rides along to the shell.
         query = {"tab": "review", **({"notice": notice} if notice.strip() else {})}
         # 303, not 301: a redirect that carries a per-action notice must not be cached.
         return RedirectResponse(url=f"/meetings/{meeting_id}?" + urlencode(query),
@@ -483,8 +446,6 @@ def create_app() -> FastAPI:
     @app.get("/meetings/{meeting_id}", response_class=HTMLResponse)
     def workspace_shell(request: Request, meeting_id: str, tab: str = "",
                         notice: str = "") -> HTMLResponse:
-        # Pick the tab from a cheap stage read first, so we can load the review page
-        # at most once and reuse it for both the panel and the header's attention count.
         stage = workspace.meeting_stage(meeting_id)
         if stage is None:
             raise HTTPException(status_code=404)
@@ -493,12 +454,8 @@ def create_app() -> FastAPI:
         if ctx is None:  # bad ?tab value -> fall back to the default tab
             active = workspace.default_tab_for_stage(stage)
             ctx = workspace.panel_context(active, meeting_id)
-        # Reuse the review page the panel already loaded so the header doesn't reload it.
-        preloaded = ctx.get("page") if active == "review" else None
-        attn = len(preloaded.needs_attention) if preloaded is not None else None
         header = workspace.header_context(
             meeting_id, is_live=(publish_api.meeting_published_id(meeting_id) is not None),
-            attention_count=attn,
         )
         if header is None:
             raise HTTPException(status_code=404)
@@ -506,18 +463,6 @@ def create_app() -> FastAPI:
             request, "workspace.html",
             {**ctx, "header": header, "active_tab": active, "notice": notice.strip()[:500]},
         )
-
-    @app.get("/meetings/{meeting_id}/panel/review/card/{label}", response_class=HTMLResponse)
-    def review_card_fragment(request: Request, meeting_id: str, label: str) -> HTMLResponse:
-        ctx = workspace.panel_context("review", meeting_id)
-        page = ctx.get("page") if ctx else None
-        if page is None:
-            raise HTTPException(status_code=404)
-        card = next((c for c in page.all_cards if c.label == label), None)
-        if card is None:
-            raise HTTPException(status_code=404)
-        return _templates.TemplateResponse(
-            request, "panels/_card_fragment.html", {"page": page, "c": card})
 
     @app.get("/meetings/{meeting_id}/panel/{name}", response_class=HTMLResponse)
     def workspace_panel(request: Request, meeting_id: str, name: str) -> HTMLResponse:
@@ -539,7 +484,6 @@ def create_app() -> FastAPI:
         header = workspace.header_context(meeting_id, is_live=is_live)
         st["review_status"] = header["review_status"] if header else None
         st["is_live"] = header["is_live"] if header else None
-        st["attention_count"] = header["attention_count"] if header else 0
         return JSONResponse(st)
 
     @app.get("/meetings/{meeting_id}/media")
@@ -589,19 +533,6 @@ def create_app() -> FastAPI:
 
         purge_meeting(meeting_id)
         return RedirectResponse(url="/", status_code=303)
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/name")
-    def set_speaker_name(meeting_id: str, label: str, name: str = Form("")):
-        redirect = RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-        if not name.strip():
-            return redirect  # empty submission: no-op, back to the page
-        if not review_api.apply_rename(meeting_id, label, name):
-            raise HTTPException(status_code=404)  # unknown meeting / unsafe id / unknown label
-        return redirect
-
-    @app.get("/api/politicians/search")
-    def politician_search(q: str = "") -> JSONResponse:
-        return JSONResponse(review_api.search_politicians_safe(q))
 
     @app.get("/batch/status")
     def batch_status() -> JSONResponse:
@@ -659,114 +590,16 @@ def create_app() -> FastAPI:
             "event_org": meta["channel"],
         })
 
-    @app.post("/meetings/{meeting_id}/speakers/{label}/link")
-    def link_speaker_route(meeting_id: str, label: str,
-                           politician_slug: str = Form(""), politician_id: str = Form(""),
-                           name: str = Form(""), from_suggestion: str = Form("")):
-        redirect = RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-        if not politician_slug.strip() and not politician_id.strip():
-            return redirect  # nothing to link
-        if not review_api.apply_link(meeting_id, label, politician_slug, politician_id,
-                                     name=name):
-            raise HTTPException(status_code=404)
-        _log_suggestion_edit(meeting_id, label, from_suggestion, name,
-                             ("link", politician_id.strip() or politician_slug.strip()))
-        return redirect
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/accept-suggestion")
-    def accept_suggestion_route(meeting_id: str, label: str):
-        if review_api.apply_suggestion(meeting_id, label) is None:
-            raise HTTPException(status_code=404)
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-
-    @app.post("/meetings/{meeting_id}/accept-suggestions")
-    def accept_all_suggestions_route(meeting_id: str):
-        done = review_api.apply_all_suggestions(meeting_id)
-        msg = (f"Accepted {len(done)}: " + ", ".join(f"{lab} {name}" for lab, name in done)
-               if done else "Accepted 0")
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review?" + urlencode({"notice": msg}),
-                                status_code=303)
-
     @app.post("/meetings/{meeting_id}/suggest-names")
     def suggest_names_route(meeting_id: str):
         if is_safe_meeting_id(meeting_id) and runner.run_is_live(meeting_id):
-            # Refused, not ignored: the review panel shows this to the reviewer.
+            # Refused, not ignored: the Progress panel shows this to the operator.
             raise HTTPException(status_code=409,
                                 detail="A run is still in progress for this meeting.")
         if runner.launch_suggest_names(meeting_id, python_exe=sys.executable,
                                        script=_RUN_LOCAL) is None:
             raise HTTPException(status_code=404)
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/unlink")
-    def unlink_speaker_route(meeting_id: str, label: str):
-        if not review_api.apply_unlink(meeting_id, label):
-            raise HTTPException(status_code=404)
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/merge")
-    def merge_speaker_route(meeting_id: str, label: str, target: str = Form(""),
-                            confirm: str = Form("")):
-        # A merge is destructive and has no undo, so a pair whose voices clearly
-        # disagree is bounced back unapplied unless the reviewer confirmed. That is
-        # a real UI state, distinct from an unknown label (still a 404), which is
-        # why the verdict is asked for BEFORE applying.
-        report = review_api.merge_voice_report(meeting_id, label, target.strip())
-        if report is None:
-            raise HTTPException(status_code=404)  # unknown meeting/label, or self-merge
-        redirect = RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-        if report["blocked"] and not confirm.strip():
-            return redirect
-        if not review_api.apply_merge(meeting_id, label, target.strip(),
-                                      confirm_mismatch=True):
-            raise HTTPException(status_code=404)
-        return redirect
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/local-person")
-    def make_local_person_route(meeting_id: str, label: str,
-                               slug: str = Form(""), role: str = Form(""),
-                               name: str = Form(""), from_suggestion: str = Form("")):
-        try:
-            ok = review_api.apply_make_local_person(meeting_id, label, slug, role,
-                                                    name=name)
-        except ValueError as exc:
-            # Malformed or colliding slug. Reported, not silently ignored: the
-            # form prefills a valid default, so this is a deliberate bad value.
-            raise HTTPException(status_code=400, detail=str(exc))
-        if not ok:
-            raise HTTPException(status_code=404)
-        _log_suggestion_edit(meeting_id, label, from_suggestion, name, ("local", slug.strip()))
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/local-person/clear")
-    def clear_local_person_route(meeting_id: str, label: str):
-        if not review_api.apply_clear_local_person(meeting_id, label):
-            raise HTTPException(status_code=404)
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/clear-status")
-    def clear_speaker_status_route(meeting_id: str, label: str):
-        if not review_api.apply_clear_speaker_status(meeting_id, label):
-            raise HTTPException(status_code=404)
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/unidentified")
-    def unidentified_route(meeting_id: str, label: str, display_label: str = Form("")):
-        if not review_api.apply_mark_unidentified(meeting_id, label, display_label):
-            raise HTTPException(status_code=404)
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/not-speaker")
-    def not_speaker_route(meeting_id: str, label: str, display_label: str = Form("")):
-        if not review_api.apply_mark_non_speaker(meeting_id, label, display_label):
-            raise HTTPException(status_code=404)
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
-
-    @app.post("/meetings/{meeting_id}/speakers/{label}/enroll")
-    def enroll_route(meeting_id: str, label: str):
-        if not review_api.apply_enroll(meeting_id, label):
-            raise HTTPException(status_code=404)
-        return RedirectResponse(url=f"/meetings/{meeting_id}/review", status_code=303)
+        return RedirectResponse(url=f"/meetings/{meeting_id}?tab=progress", status_code=303)
 
     @app.get("/new", response_class=HTMLResponse)
     def new_meeting_form(request: Request, flash: str = "", label: str = "",
@@ -954,7 +787,9 @@ def create_app() -> FastAPI:
         if result.get("reason") == "unknown":
             raise HTTPException(status_code=404)
         if result.get("ok"):
-            msg = (f"✓ Published · {result.get('segments', 0)} segments · "
+            lead = ("✓ Sent as a draft for web review"
+                    if result.get("status") == "draft" else "✓ Published")
+            msg = (f"{lead} · {result.get('segments', 0)} segments · "
                    f"{result.get('speakers', 0)} speakers")
             # Say so when the publish swept away rows for labels the transcript
             # no longer has — src.publish only prints this, and that print goes

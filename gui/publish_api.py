@@ -102,6 +102,24 @@ def meeting_published_id(meeting_id: str) -> Optional[str]:
         return None
 
 
+def meeting_db_status(meeting_id: str) -> Optional[str]:
+    """meetings.meetings.status for the row whose slug = meeting_id, or None when
+    there is no row. Unlike meeting_published_id this RAISES on a DB error: the
+    caller decides draft vs live from it, and a guess either way is wrong (a
+    wrong "draft" hides a live meeting, a wrong "published" skips review)."""
+    url = _db_url()
+    if not url:
+        raise RuntimeError("DATABASE_URL is not set")
+    conn = psycopg2.connect(url)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT status FROM meetings.meetings WHERE slug = %s", (meeting_id,))
+            row = cur.fetchone()
+            return row[0] if row else None
+    finally:
+        conn.close()
+
+
 def update_supabase_metadata(meeting_id: str, fields: dict) -> bool:
     """UPDATE the editable display columns for a published meeting. Returns True if
     a row was updated, False if unpublished / not configured / error. Never raises."""
@@ -165,9 +183,14 @@ def apply_metadata_edit(meeting_id: str, fields: dict) -> Optional[dict]:
 
 
 def apply_publish(meeting_id: str, *, force: bool = False) -> dict:
-    """Publish a meeting to the live site via src.publish.publish_meeting.
+    """Send a meeting to the site via src.publish.publish_meeting.
 
-    Gated on the confidence gate: only publishes when review_status == "pass",
+    Speakers are reviewed in the web admin panel, so a meeting that is not in the
+    database yet goes up as a DRAFT (not public) and is approved there. A meeting
+    already in the database keeps its current status (a live one stays live, a
+    draft stays a draft); publish re-applies the web-approved identities.
+
+    Gated on the confidence gate: only sends when review_status == "pass",
     unless force=True (human override). Best-effort — returns a structured result,
     never raises. reasons: "unknown" | "gate" | "no_db" | "error"."""
     from gui.review_api import _load_meeting_ctx
@@ -188,9 +211,10 @@ def apply_publish(meeting_id: str, *, force: bool = False) -> dict:
         from src.publish import publish_meeting
         # Extract + upload the thumbnail before publishing, mirroring run_local's
         # terminal publish path (both callers of _attach_thumbnail). Non-fatal.
+        status = meeting_db_status(meeting_id) or "draft"
         attach_thumbnail(meeting, meeting_dir)
-        result = publish_meeting(meeting, state.body_slug)
-        return {"ok": True, "meeting_id": result.meeting_id,
+        result = publish_meeting(meeting, state.body_slug, status=status)
+        return {"ok": True, "status": status, "meeting_id": result.meeting_id,
                 "segments": result.segments, "speakers": result.speakers,
                 "removed_speakers": result.removed_speakers}
     except Exception as exc:  # DB / validation failure — surface, don't crash

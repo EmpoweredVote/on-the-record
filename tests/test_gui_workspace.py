@@ -36,25 +36,35 @@ def test_panel_context_review_not_ready_before_identify(tagged_meeting_dir, tmp_
     tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=2)
     ctx = panel_context("review", "2026-02-04-council")
     assert ctx is not None
-    assert ctx["page"] is None
     # Message is non-empty and mentions the current stage label (not hard-coded wording).
     from gui.models import stage_label
     assert ctx.get("not_ready") and stage_label(2) in ctx["not_ready"]
 
 
-def test_panel_context_review_ready_returns_page(tagged_meeting_dir, tmp_meetings_dir):
-    from tests.test_gui_review import _write_meeting
+def test_panel_context_review_points_to_web_review(tagged_meeting_dir, tmp_meetings_dir, monkeypatch):
+    # Speakers are reviewed in the web admin panel (Mac review retired 2026-12-07).
+    import gui.publish_api as pub
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
     _write_meeting(mdir)
+    monkeypatch.delenv("ON_THE_RECORD_SITE_URL", raising=False)
+    monkeypatch.setattr(pub, "meeting_published_id", lambda mid: "uuid-123")
     ctx = panel_context("review", "2026-02-04-council")
-    assert ctx["page"] is not None
-    assert ctx["page"].meeting_id == "2026-02-04-council"
+    assert ctx["web_review_url"] == "https://ontherecord.empowered.vote/admin/meetings/uuid-123"
+    monkeypatch.setattr(pub, "meeting_published_id", lambda mid: None)
+    assert panel_context("review", "2026-02-04-council")["web_review_url"] is None
+
+
+def test_web_review_url_honours_the_site_override(monkeypatch):
+    from gui.workspace import web_review_url
+    monkeypatch.setenv("ON_THE_RECORD_SITE_URL", "http://localhost:3000/")
+    assert web_review_url("abc") == "http://localhost:3000/admin/meetings/abc"
 
 
 def test_panel_context_details_and_publish(tagged_meeting_dir, tmp_meetings_dir, monkeypatch):
     import gui.publish_api as pub
     monkeypatch.setattr(pub, "meeting_published_id", lambda mid: None)
-    from tests.test_gui_review import _write_meeting
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=5)
     _write_meeting(mdir)
 
@@ -72,21 +82,20 @@ def test_header_context_none_for_unknown(tmp_meetings_dir):
     assert header_context("ghost") is None
 
 
-def test_header_context_prestage4_no_attention(tagged_meeting_dir, tmp_meetings_dir):
+def test_header_context_prestage4(tagged_meeting_dir, tmp_meetings_dir):
     tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=2)
     h = header_context("2026-02-04-council")
     assert h["completed_stage"] == 2
-    assert h["attention_count"] == 0          # no speakers before Identify
     assert h["display_name"]                  # falls back to city/type/id
     assert h["is_live"] is None               # unknown unless caller passes it
 
 
-def test_header_context_counts_attention_when_ready(tagged_meeting_dir, tmp_meetings_dir):
-    from tests.test_gui_review import _write_meeting
+def test_header_context_when_ready(tagged_meeting_dir, tmp_meetings_dir):
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
-    _write_meeting(mdir)  # SPEAKER_01 is unnamed -> needs attention
+    _write_meeting(mdir)
     h = header_context("2026-02-04-council", is_live=True)
-    assert h["attention_count"] == 1
+    assert "attention_count" not in h         # the needs-attention dot went with Mac review
     assert h["is_live"] is True
     assert h["gate_badge"][0] in ("pass", "review", "failed", "none")
 
@@ -99,8 +108,8 @@ def test_panel_context_review_malformed_transcript_is_not_ready(tagged_meeting_d
     (mdir / "transcript_named.json").write_text("[]", encoding="utf-8")
     ctx = panel_context("review", "2026-02-04-council")
     assert ctx is not None
-    assert ctx["page"] is None
-    assert ctx.get("not_ready")
+    assert ctx.get("not_ready") is None       # the review tab only links to the web now
+    assert "web_review_url" in ctx
 
 
 def test_panel_context_publish_malformed_transcript_is_not_ready(tagged_meeting_dir, tmp_meetings_dir):
@@ -114,7 +123,7 @@ def test_panel_context_publish_malformed_transcript_is_not_ready(tagged_meeting_
 def test_panel_context_publish_malformed_pipeline_state_is_not_ready(tagged_meeting_dir, tmp_meetings_dir):
     # Valid transcript (so _load_meeting_ctx succeeds and we reach `PipelineState(ctx[1])`),
     # but a corrupt pipeline_state.json -- this is what actually exercises the new guard.
-    from tests.test_gui_review import _write_meeting
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=5)
     _write_meeting(mdir)
     (mdir / "pipeline_state.json").write_text("{ not json", encoding="utf-8")
@@ -142,19 +151,20 @@ from gui.app import create_app
 
 
 def test_workspace_shell_renders_active_panel(tagged_meeting_dir, tmp_meetings_dir):
-    from tests.test_gui_review import _write_meeting
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
     _write_meeting(mdir)
     client = TestClient(create_app())
     r = client.get("/meetings/2026-02-04-council")   # no ?tab -> default (review @ stage 4)
     assert r.status_code == 200
     assert 'class="tabstrip"' in r.text
-    assert "Needs attention" in r.text               # review panel rendered inline
+    assert "Speakers are reviewed on the web" in r.text   # review panel rendered inline
+    assert "Send it from the" in r.text and "?tab=publish" in r.text  # not on the site yet
     assert "workspace.js" in r.text
 
 
 def test_workspace_shell_respects_tab_param(tagged_meeting_dir, tmp_meetings_dir):
-    from tests.test_gui_review import _write_meeting
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
     _write_meeting(mdir)
     body = TestClient(create_app()).get("/meetings/2026-02-04-council?tab=publish").text
@@ -166,13 +176,13 @@ def test_workspace_shell_404_unknown(tmp_meetings_dir):
 
 
 def test_panel_fragment_route(tagged_meeting_dir, tmp_meetings_dir):
-    from tests.test_gui_review import _write_meeting
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
     _write_meeting(mdir)
     client = TestClient(create_app())
     r = client.get("/meetings/2026-02-04-council/panel/review")
     assert r.status_code == 200
-    assert "Needs attention" in r.text
+    assert "Speakers are reviewed on the web" in r.text
     assert "<html" not in r.text.lower()             # fragment only, no shell
     assert client.get("/meetings/2026-02-04-council/panel/bogus").status_code == 404
     assert client.get("/meetings/ghost/panel/review").status_code == 404
@@ -181,17 +191,17 @@ def test_panel_fragment_route(tagged_meeting_dir, tmp_meetings_dir):
 def test_status_endpoint_augments_run_status(tagged_meeting_dir, tmp_meetings_dir, monkeypatch):
     import gui.publish_api as pub
     monkeypatch.setattr(pub, "meeting_published_id", lambda mid: None)
-    from tests.test_gui_review import _write_meeting
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
     _write_meeting(mdir)
     st = TestClient(create_app()).get("/meetings/2026-02-04-council/status").json()
     assert st["completed_stage"] == 4
-    assert st["attention_count"] == 1
+    assert "attention_count" not in st
     assert "review_status" in st and "is_live" in st
 
 
 def test_workspace_shell_bad_tab_falls_back(tagged_meeting_dir, tmp_meetings_dir):
-    from tests.test_gui_review import _write_meeting
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
     _write_meeting(mdir)
     r = TestClient(create_app()).get("/meetings/2026-02-04-council?tab=bogus")
@@ -220,76 +230,30 @@ def test_workspace_js_wires_core_endpoints(tmp_meetings_dir):
     assert "/panel/" in js
     # live status poll
     assert "/status" in js
-    # absorbed review.js behaviors
-    assert "/api/politicians/search" in js
-    assert "data-hls" in js
+    # the retired review screens' code is gone (moved to the web 2026-12-07)
+    assert "/api/politicians/search" not in js
+    assert "data-hls" not in js and "attn-dot" not in js
     # form interception opt-out
     assert "data-navigate" in js
     # inline publish-success line wired into the panel's result slot
     assert "publish-result" in js and "publish-form" in js
 
 
-def test_workspace_js_renders_server_composed_two_line_result(tmp_meetings_dir):
-    from pathlib import Path
-    js = Path("gui/static/workspace.js").read_text()
-    # the server owns the label now — it's the only side that knows candidacies
-    assert "r.display" in js
-    assert "r.candidacy_display" in js
-    assert "r.candidacy_warn" in js
-    assert "r.duplicate_note" in js
-    # the warning style must not hang off matching the label text
-    assert '"no candidacies"' not in js
-    # ...so the client must not re-join identity fields itself
-    assert "r.office_title" not in js
-    assert "r.government_name" not in js
-
-
-def test_workspace_review_tab_always_has_attention_dot(tagged_meeting_dir, tmp_meetings_dir):
-    import re
-    from tests.test_gui_review import _write_meeting
-    mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
-    _write_meeting(mdir)  # SPEAKER_01 unnamed -> one needs-attention
-    body = TestClient(create_app()).get("/meetings/2026-02-04-council").text
-    m = re.search(r'id="attn-dot"([^>]*)>', body)
-    assert m and "hidden" not in m.group(1)   # present and shown (attention_count == 1)
-
-
-def test_workspace_shell_loads_review_page_once(tagged_meeting_dir, tmp_meetings_dir, monkeypatch):
-    # On a review-tab render the header reuses the panel's already-loaded page
-    # instead of loading it a second time (follow-up 5).
-    from tests.test_gui_review import _write_meeting
-    import gui.review_api as rapi
+def test_retired_review_routes_are_gone(tagged_meeting_dir, tmp_meetings_dir):
+    from tests.test_gui_meeting_files import _write_meeting
     mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
     _write_meeting(mdir)
-    calls = {"n": 0}
-    real = rapi.load_review_page
-    def counting(mid, *a, **k):
-        calls["n"] += 1
-        return real(mid, *a, **k)
-    monkeypatch.setattr(rapi, "load_review_page", counting)
-    TestClient(create_app()).get("/meetings/2026-02-04-council?tab=review")
-    assert calls["n"] == 1
-
-
-def test_workspace_attention_dot_present_but_hidden_when_zero(tagged_meeting_dir, tmp_meetings_dir):
-    import json as _json
-    import re
-    from src.models import Meeting, Segment, SpeakerMapping
-    mdir = tagged_meeting_dir("x", meeting_id="2026-02-04-council", completed_stage=4)
-    # every speaker named + confident + trusted id_method -> zero needs-attention
-    # (a human_review method is trusted-tier; a plain "voice" match is not — see
-    # SpeakerCard.is_confirmed / src.quality.classify_method).
-    segs = [Segment(segment_id=0, start_time=10.0, end_time=70.0, speaker_label="SPEAKER_00",
-                    text="Hello.", speaker_name="Mayor Johnson")]
-    speakers = {"SPEAKER_00": SpeakerMapping(speaker_label="SPEAKER_00", speaker_name="Mayor Johnson",
-                                             confidence=0.95, id_method="human_review")}
-    meeting = Meeting(meeting_id="2026-02-04-council", city="Bloomington", date="2026-02-04",
-                      meeting_type="Regular Session", event_kind="council",
-                      segments=segs, speakers=speakers)
-    (mdir / "transcript_named.json").write_text(_json.dumps(meeting.to_dict()))
-    body = TestClient(create_app()).get("/meetings/2026-02-04-council").text
-    m = re.search(r'id="attn-dot"([^>]*)>', body)
-    assert m and "hidden" in m.group(1)       # element present, hidden until attention appears
+    c = TestClient(create_app())
+    base = "/meetings/2026-02-04-council"
+    for path in ("/speakers/SPEAKER_01/name", "/speakers/SPEAKER_01/link",
+                 "/speakers/SPEAKER_01/merge", "/speakers/SPEAKER_01/enroll",
+                 "/speakers/SPEAKER_01/accept-suggestion", "/accept-suggestions"):
+        assert c.post(base + path, follow_redirects=False).status_code in (404, 405), path
+    assert c.get(base + "/panel/review/card/SPEAKER_01").status_code == 404
+    assert c.get("/api/politicians/search?q=ab").status_code == 404
+    assert c.get("/floor").status_code == 404
+    assert c.post("/floor/import", data={"slug": "x"}).status_code in (404, 405)
+    assert 'id="attn-dot"' not in c.get(base).text
 
 
 # ── Re-run ingestion (progress panel) ───────────────────────────────────────

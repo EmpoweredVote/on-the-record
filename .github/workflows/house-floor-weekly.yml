@@ -28,7 +28,7 @@ jobs:
     # STARTING once the budget is spent, so a normal run now exits cleanly
     # instead of being killed; 350 (vs the 360 hosted-runner hard cap) is
     # margin for one long session already in flight when the budget check
-    # fires, plus the always-run artifact-staging/upload steps after it.
+    # fires, plus the always-run review email step after it.
     timeout-minutes: 350
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -81,21 +81,6 @@ jobs:
             --lookback-days "$LOOKBACK_DAYS" \
             --max-sessions "$MAX_SESSIONS" \
             --max-runtime-minutes "$MAX_RUNTIME_MINUTES"
-
-      - name: Stage floor session artifacts (JSON only)
-        if: always()
-        run: python bench/stage_floor_artifacts.py
-
-      - name: Upload floor sessions
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: house-floor-sessions
-          path: artifact_staging
-          # 90 = the repo maximum. The Mac GUI import (gui/floor_import.py) needs
-          # these files; at 30 days, sessions became un-editable before review.
-          retention-days: 90
-          if-no-files-found: warn
 
       - name: Email review alert
         # One email only when this run left sessions to review (or real sessions

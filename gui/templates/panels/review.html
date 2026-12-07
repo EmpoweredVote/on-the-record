@@ -1,72 +1,16 @@
-{% import "panels/_macros.html" as m %}
-{% if page is none %}
+{% if not_ready is defined %}
   <p class="empty">{{ not_ready }}</p>
 {% else %}
-  {% if page.youtube_id %}
-    <iframe id="yt-player" class="player"
-            src="https://www.youtube.com/embed/{{ page.youtube_id }}"
-            title="source video" frameborder="0"
-            allow="accelerometer; autoplay; encrypted-media; picture-in-picture"
-            allowfullscreen></iframe>
-  {% elif page.hls_url %}
-    <video id="player" class="player" data-hls="{{ page.hls_url }}" controls preload="metadata"></video>
-  {% elif page.media_kind == "video" %}
-    <video id="player" class="player" src="/meetings/{{ page.meeting_id }}/media" controls preload="metadata"></video>
-  {% elif page.media_kind == "audio" %}
-    <audio id="player" class="player" src="/meetings/{{ page.meeting_id }}/media" controls preload="metadata"></audio>
-  {% else %}
-    <p class="empty">No media found for clip playback.</p>
-  {% endif %}
-
-  {% if page.warnings %}
-  <section class="review-warnings">
-    <h2>⚠ Before you publish</h2>
-    <ul>
-      {% for w in page.warnings %}
-      <li class="warn warn-{{ w.kind }}">{{ w.detail }}</li>
-      {% endfor %}
-    </ul>
-  </section>
-  {% endif %}
-
   {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
-
-  {% if page.suggestion_warnings %}
-  <section class="review-warnings suggestion-warnings">
-    <h2>Name lookup</h2>
-    <ul>{% for w in page.suggestion_warnings %}<li>{{ w }}</li>{% endfor %}</ul>
-    {# workspace.js runs this in the background, polls /status and reloads the
-       review when the job ends; .rerun-msg shows progress or a refusal. #}
-    <form method="post" action="/meetings/{{ page.meeting_id }}/suggest-names" data-rerun-names><button type="submit">Re-run name lookup</button></form>
-    <p class="rerun-msg" hidden></p>
-  </section>
-  {% endif %}
-
-  {% if page.bulk_accept_labels %}
-  <form method="post" action="/meetings/{{ page.meeting_id }}/accept-suggestions" class="bulk-accept" data-navigate>
-    {# data-navigate: a full page navigation, so the "Accepted N: ..." notice on
-       the redirect reaches the page (the in-panel fetch path drops it). #}
-    <button type="submit" class="accept">Accept all verified ({{ page.bulk_accept_labels|length }})</button>
-  </form>
-  {% endif %}
-
-  <section>
-    <h2>Needs attention</h2>
-    {% if page.needs_attention %}
-      {% for c in page.needs_attention %}{{ m.card(c, page.meeting_id, page.all_cards, page.local_role_options) }}{% endfor %}
-    {% else %}<p class="empty">Nothing needs attention — every speaker is confirmed.</p>{% endif %}
-  </section>
-
-  <section>
-    <h2>Confirmed</h2>
-    {# Collapsed by default: a fully-reviewed meeting can have dozens of
-       confirmed speakers, and that wall of already-settled cards is exactly
-       what buries the few that still need attention above. No `open`
-       attribute here means collapsed on first paint, no JS required; the
-       reviewer expands it on demand. #}
-    <details class="confirmed-group">
-      <summary>{{ page.confirmed|length }} confirmed speaker{{ '' if page.confirmed|length == 1 else 's' }}</summary>
-      {% for c in page.confirmed %}{{ m.card(c, page.meeting_id, page.all_cards, page.local_role_options) }}{% endfor %}
-    </details>
+  <section class="web-review">
+    <h2>Speakers are reviewed on the web</h2>
+    {% if web_review_url %}
+      <p>Name speakers, merge them and approve the meeting in the admin panel.</p>
+      <p><a class="enroll" href="{{ web_review_url }}" target="_blank" rel="noopener">Open the web review</a></p>
+    {% else %}
+      <p>This meeting is not on the site yet. Send it from the
+        <a href="/meetings/{{ meeting_id }}?tab=publish">Publish</a> tab: it goes up as a draft,
+        not public, and you review and approve it in the admin panel.</p>
+    {% endif %}
   </section>
 {% endif %}
