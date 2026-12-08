@@ -10,8 +10,8 @@ import type {
   LocalPersonHit, PoliticianHit, ReviewSpeaker, SpeakerReview, SpeakerStatus,
 } from "@/lib/reviewTypes";
 import {
-  acceptSuggestionFlow, clipStart, clipsToShow, learnVoiceChecked, mergeFlow, shouldSearch,
-  searchFailed, showLearnToggle, shownName, statusChip,
+  acceptSuggestionFlow, clipStart, clipsToShow, labelChoiceText, learnVoiceChecked, mergeFlow,
+  shouldSearch, searchFailed, showLearnToggle, shownName, speakerChoiceText, statusChip,
 } from "@/lib/speakerCard";
 
 function fmt(sec: number): string {
@@ -21,11 +21,12 @@ function fmt(sec: number): string {
 }
 
 export default function SpeakerCard({
-  meetingId, speaker, otherLabels, onPlay, onChanged, onMerged,
+  meetingId, speaker, others, onPlay, onChanged, onMerged,
 }: {
   meetingId: string;
   speaker: ReviewSpeaker;
-  otherLabels: string[];
+  /** Every other speaker in the meeting: the merge targets. */
+  others: ReviewSpeaker[];
   onPlay: (start: number) => void;
   onChanged: (r: SpeakerReview) => void;
   /** Called after a merge request succeeds; the panel reloads the whole review. */
@@ -79,7 +80,7 @@ export default function SpeakerCard({
       const res = await mergeFlow(
         { mergeCheck, mergeSpeakers }, meetingId, label, target,
         (c) => confirm(
-          `These voices do not look alike (${c.verdict}). Merge ${label} into ${target} anyway?`,
+          `These voices do not look alike (${c.verdict}). Merge ${speakerChoiceText(speaker)} into ${labelChoiceText(target, others)} anyway?`,
         ),
       );
       if (res) onMerged?.(res.pending);
@@ -204,7 +205,7 @@ export default function SpeakerCard({
             <option value="non_speaker">Not a speaker</option>
           </select>
         </label>
-        {otherLabels.length > 0 && (
+        {others.length > 0 && (
           <label>
             Merge into{" "}
             <select
@@ -213,7 +214,9 @@ export default function SpeakerCard({
               onChange={(e) => { if (e.target.value) doMerge(e.target.value); }}
             >
               <option value="">Choose…</option>
-              {otherLabels.map((l) => <option key={l} value={l}>{l}</option>)}
+              {others.map((o) => (
+                <option key={o.label} value={o.label}>{speakerChoiceText(o, { segments: true })}</option>
+              ))}
             </select>
           </label>
         )}
