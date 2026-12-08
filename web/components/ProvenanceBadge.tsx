@@ -13,8 +13,3 @@ export default function ProvenanceBadge({ status }: { status: ProvenanceStatus }
     </span>
   );
 }
-
-// Map a speaker's id_method to a provenance status.
-export function speakerStatus(idMethod: string | null): ProvenanceStatus {
-  return idMethod === "human_review" ? "verified" : "predicted";
-}
