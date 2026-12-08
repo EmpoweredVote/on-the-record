@@ -1,50 +1,45 @@
 "use client";
-import { useEffect, useState } from "react";
-import { login, getToken, logout, AuthError } from "@/lib/adminAuth";
+import { useCallback, useEffect, useState } from "react";
+import { initAuth, loginUrl, logout, type AuthStatus } from "@/lib/adminAuth";
 
+// Uses the shared Empowered Vote sign-in (lib/adminAuth.ts): a visitor already
+// signed in on any EV app is let straight in; otherwise "Sign in" goes to
+// accounts.empowered.vote and comes back here. Whether the account may review
+// is decided by the API (admin or meeting_reviewer), not here.
 export default function AdminGate({ children }: { children: React.ReactNode }) {
-  const [ready, setReady] = useState(false);
-  const [authed, setAuthed] = useState(false);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<AuthStatus | "checking">("checking");
 
-  useEffect(() => {
-    setAuthed(!!getToken());
-    setReady(true);
+  const check = useCallback(async () => {
+    setStatus("checking");
+    setStatus(await initAuth());
   }, []);
 
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await login(email, password);
-      setAuthed(true);
-    } catch (err) {
-      setError(
-        err instanceof AuthError && err.code === "INVALID_CREDENTIALS"
-          ? "Invalid email or password."
-          : "Could not reach the server. Try again."
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
+  useEffect(() => {
+    let live = true;
+    void initAuth().then((s) => { if (live) setStatus(s); });
+    return () => { live = false; };
+  }, []);
 
-  if (!ready) return null;
+  if (status === "checking") return <p className="adminLogin">Checking sign-in…</p>;
 
-  if (!authed) {
+  if (status === "unavailable") {
     return (
       <div className="adminLogin">
-        <h1>Admin sign in</h1>
-        <form onSubmit={onSubmit}>
-          <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
-          <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
-          {error ? <p className="adminError">{error}</p> : null}
-          <button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-        </form>
+        <h1>Sign in</h1>
+        <p className="adminError">Could not reach the sign-in service. Try again in a moment.</p>
+        <button onClick={() => void check()}>Try again</button>
+      </div>
+    );
+  }
+
+  if (status === "signed_out") {
+    return (
+      <div className="adminLogin">
+        <h1>Sign in</h1>
+        <p>Sign in with your Empowered Vote account to review meetings.</p>
+        <button onClick={() => { window.location.href = loginUrl(window.location.href); }}>
+          Sign in
+        </button>
       </div>
     );
   }
@@ -53,7 +48,7 @@ export default function AdminGate({ children }: { children: React.ReactNode }) {
     <>
       <div className="adminBar">
         <span>Admin</span>
-        <button onClick={() => { logout(); setAuthed(false); }}>Sign out</button>
+        <button onClick={async () => { await logout(); setStatus("signed_out"); }}>Sign out</button>
       </div>
       {children}
     </>
