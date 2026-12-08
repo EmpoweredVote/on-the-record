@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  applySpeakerChange, linkText, suggestionLinkText,
   acceptSuggestionFlow, clipStart, clipsToShow, mergeFlow, mergeNeedsConfirm,
   gateBlockedMessage, learnVoiceChecked, nextActionForApprove, pendingMergeText, searchFailed, shouldSearch,
   showLearnToggle, speakerChoiceName, speakerChoiceText, statusChip, suggestionView,
@@ -219,5 +220,39 @@ describe("gateBlockedMessage", () => {
       "The automatic check failed this meeting. It should not go public as it is.",
     );
     expect(gateBlockedMessage(null, null, []).text).toContain("(result: unknown)");
+  });
+});
+
+describe("link status and the learn switch after a save (Chris 2026-12-08)", () => {
+  const POL = "22222222-2222-2222-2222-222222222222";
+
+  it("says what the shown name is tied to; the review row wins over the transcript", () => {
+    expect(linkText(speaker({ current: { ...speaker().current, displayName: "Jane", politicianId: POL } })))
+      .toBe("Linked to a politician profile");
+    expect(linkText(speaker({ review: review({ displayName: "Clerk", localSlug: "clerk" }) })))
+      .toBe("Linked to a local person");
+    expect(linkText(speaker({ review: review({ displayName: "Rabbi Ari Berman" }) })))
+      .toBe("Name only, not linked to a profile");
+    // A review that cleared the transcript's politician: the row is authoritative.
+    expect(linkText(speaker({
+      current: { ...speaker().current, displayName: "Issa", politicianId: POL },
+      review: review({ displayName: "Someone Else" }),
+    }))).toBe("Name only, not linked to a profile");
+    expect(linkText(speaker())).toBeNull();
+    expect(linkText(speaker({ review: review({ speakerStatus: "unidentified" }) }))).toBeNull();
+  });
+
+  it("labels a suggestion by what accepting it links", () => {
+    expect(suggestionLinkText({ politicianId: POL })).toBe("politician profile");
+    expect(suggestionLinkText({ localSlug: "clerk" })).toBe("local person");
+    expect(suggestionLinkText({})).toBe("name only");
+  });
+
+  it("a save re-decides the learn switch from the API, and keeps the old value when the API omits it", () => {
+    const before = speaker({ canLearnVoice: false });
+    expect(applySpeakerChange(before, review({ politicianId: POL, canLearnVoice: true })).canLearnVoice).toBe(true);
+    expect(applySpeakerChange(speaker({ canLearnVoice: true }), review({ canLearnVoice: false })).canLearnVoice).toBe(false);
+    expect(applySpeakerChange(before, review({ politicianId: POL })).canLearnVoice).toBe(false);
+    expect(applySpeakerChange(before, review({ displayName: "X" })).review?.displayName).toBe("X");
   });
 });
