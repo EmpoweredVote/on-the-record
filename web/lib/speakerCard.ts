@@ -28,6 +28,45 @@ export const learnVoiceChecked = (s: ReviewSpeaker): boolean => s.review?.learnV
 export const shownName = (s: ReviewSpeaker): string | null =>
   s.review?.displayName ?? s.current.displayName;
 
+/** Placeholder names a marked speaker publishes as (kept in step with the publish step, #1942). */
+const MARKED_NAME: Record<"unidentified" | "non_speaker", string> = {
+  unidentified: "Unidentified Speaker",
+  non_speaker: "Non-speaker",
+};
+
+/**
+ * The name a reviewer sees for a speaker when choosing between speakers: the shown name, else the
+ * placeholder a marked speaker publishes as, else "No name yet".
+ */
+export function speakerChoiceName(s: ReviewSpeaker): string {
+  const name = shownName(s);
+  if (name) return name;
+  const mark = s.review?.speakerStatus;
+  return mark ? MARKED_NAME[mark] : "No name yet";
+}
+
+/**
+ * "SPEAKER_00 — Al Green": one wording for the merge picker, the voice-mismatch confirm and the
+ * pending-merges list, so they never disagree. The label stays: it is what the clip buttons play.
+ */
+export function speakerChoiceText(s: ReviewSpeaker, opts: { segments?: boolean } = {}): string {
+  const base = `${s.label} — ${speakerChoiceName(s)}`;
+  if (!opts.segments) return base;
+  const n = s.segmentCount;
+  return `${base} (${n} ${n === 1 ? "segment" : "segments"})`;
+}
+
+/** Text for one label: the choice text when the speaker is known, else the bare label. */
+export function labelChoiceText(label: string, speakers: ReviewSpeaker[]): string {
+  const s = speakers.find((x) => x.label === label);
+  return s ? speakerChoiceText(s) : label;
+}
+
+export const pendingMergeText = (
+  m: { sourceLabel: string; targetLabel: string },
+  speakers: ReviewSpeaker[],
+): string => `${labelChoiceText(m.sourceLabel, speakers)} into ${labelChoiceText(m.targetLabel, speakers)}`;
+
 export const shouldSearch = (q: string): boolean => q.trim().length >= MIN_SEARCH_CHARS;
 
 export const mergeNeedsConfirm = (c: MergeCheck): boolean => c.blocked;

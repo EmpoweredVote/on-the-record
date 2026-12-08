@@ -3,6 +3,7 @@
 import { useRef } from "react";
 import SpeakerCard from "./SpeakerCard";
 import type { ReviewPayload, SpeakerReview } from "@/lib/reviewTypes";
+import { pendingMergeText } from "@/lib/speakerCard";
 
 export default function SpeakerReviewPanel({
   review, onPlay, onSpeakerChanged, onMerged, notice,
@@ -26,7 +27,6 @@ export default function SpeakerReviewPanel({
     }
   }
 
-  const labels = review.speakers.map((s) => s.label);
   return (
     <div className="reviewPanel">
       {review.audioUrl && <audio ref={audioRef} src={review.audioUrl} controls preload="metadata" />}
@@ -34,7 +34,7 @@ export default function SpeakerReviewPanel({
       {review.pendingMerges.length > 0 && (
         <p className="reviewPending">
           Merges waiting for approval:{" "}
-          {review.pendingMerges.map((m) => `${m.sourceLabel} into ${m.targetLabel}`).join(", ")}
+          {review.pendingMerges.map((m) => pendingMergeText(m, review.speakers)).join(", ")}
         </p>
       )}
       {review.speakers.map((s) => (
@@ -42,7 +42,7 @@ export default function SpeakerReviewPanel({
           key={s.label}
           meetingId={review.meetingId}
           speaker={s}
-          otherLabels={labels.filter((l) => l !== s.label)}
+          others={review.speakers.filter((o) => o.label !== s.label)}
           onPlay={play}
           onChanged={onSpeakerChanged}
           onMerged={onMerged}

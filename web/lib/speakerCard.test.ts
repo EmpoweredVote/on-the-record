@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   acceptSuggestionFlow, clipStart, clipsToShow, mergeFlow, mergeNeedsConfirm,
-  learnVoiceChecked, nextActionForApprove, searchFailed, shouldSearch, showLearnToggle, statusChip,
+  learnVoiceChecked, nextActionForApprove, pendingMergeText, searchFailed, shouldSearch,
+  showLearnToggle, speakerChoiceName, speakerChoiceText, statusChip,
 } from "./speakerCard";
 import type { ReviewSpeaker, SpeakerReview } from "./reviewTypes";
 
@@ -122,5 +123,42 @@ describe("learnVoiceChecked", () => {
   it("follows the review row once one exists", () => {
     expect(learnVoiceChecked(speaker({ review: review({ learnVoice: false }) }))).toBe(false);
     expect(learnVoiceChecked(speaker({ review: review({ learnVoice: true }) }))).toBe(true);
+  });
+});
+
+describe("speaker choice text (merge picker, mismatch confirm, pending list; on-the-record#325)", () => {
+  const cur = (displayName: string | null) => ({ ...speaker().current, displayName });
+
+  it("names a speaker by the review's name first, then the published name", () => {
+    expect(speakerChoiceName(speaker({ current: cur("Al Green"), review: review({ displayName: "Rep. Al Green" }) })))
+      .toBe("Rep. Al Green");
+    expect(speakerChoiceName(speaker({ current: cur("Al Green") }))).toBe("Al Green");
+  });
+
+  it("names a marked speaker with the placeholder it publishes as, and an unnamed one 'No name yet'", () => {
+    expect(speakerChoiceName(speaker({ review: review({ speakerStatus: "unidentified" }) })))
+      .toBe("Unidentified Speaker");
+    expect(speakerChoiceName(speaker({ review: review({ speakerStatus: "non_speaker" }) }))).toBe("Non-speaker");
+    expect(speakerChoiceName(speaker())).toBe("No name yet");
+  });
+
+  it("keeps the label in front of the name", () => {
+    expect(speakerChoiceText(speaker({ label: "SPEAKER_00", current: cur("Al Green") })))
+      .toBe("SPEAKER_00 — Al Green");
+    expect(speakerChoiceText(speaker({ label: "SPEAKER_07", current: cur("Al Green"), segmentCount: 12 }), { segments: true }))
+      .toBe("SPEAKER_07 — Al Green (12 segments)");
+    expect(speakerChoiceText(speaker({ segmentCount: 1 }), { segments: true }))
+      .toBe("SPEAKER_01 — No name yet (1 segment)");
+  });
+
+  it("writes a pending merge with both names, falling back to the bare label for an unknown one", () => {
+    const speakers = [
+      speaker({ label: "SPEAKER_00", current: cur("Al Green") }),
+      speaker({ label: "SPEAKER_01" }),
+    ];
+    expect(pendingMergeText({ sourceLabel: "SPEAKER_01", targetLabel: "SPEAKER_00" }, speakers))
+      .toBe("SPEAKER_01 — No name yet into SPEAKER_00 — Al Green");
+    expect(pendingMergeText({ sourceLabel: "SPEAKER_09", targetLabel: "SPEAKER_00" }, speakers))
+      .toBe("SPEAKER_09 into SPEAKER_00 — Al Green");
   });
 });
