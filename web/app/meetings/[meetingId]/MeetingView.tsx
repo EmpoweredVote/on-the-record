@@ -14,7 +14,8 @@ import YouTubePlayer from "./players/YouTubePlayer";
 import FilePlayer from "./players/FilePlayer";
 import AudioPlayer from "./players/AudioPlayer";
 import { formatTime } from "@/lib/format";
-import ProvenanceBadge, { speakerStatus } from "@/components/ProvenanceBadge";
+import ProvenanceBadge from "@/components/ProvenanceBadge";
+import { speakerStatus } from "@/lib/speakerProvenance";
 
 // Index of the segment playing at time t (last segment with start_time <= t).
 function segmentIndexAt(starts: number[], t: number): number {
@@ -204,8 +205,11 @@ export default function MeetingView({
     ) : null;
 
   // Build a label → provenance-status map from the meeting's speaker list.
+  // null = no badge (a placeholder such as "Unidentified Speaker").
   const statusByLabel = new Map(
-    (meeting.speakers ?? []).map((sp) => [sp.label, speakerStatus(sp.id_method)] as const)
+    (meeting.speakers ?? []).map(
+      (sp) => [sp.label, speakerStatus(sp.id_method, sp.display_name)] as const
+    )
   );
 
   // Build a label → politician_id map from the meeting's speaker list. The
@@ -388,9 +392,13 @@ export default function MeetingView({
                   seg.speaker_name || seg.speaker_label
                 )}
               </span>
-              {(i === 0 || segments[i - 1].speaker_label !== seg.speaker_label) && (
-                <ProvenanceBadge status={statusByLabel.get(seg.speaker_label) ?? "predicted"} />
-              )}
+              {(i === 0 || segments[i - 1].speaker_label !== seg.speaker_label) &&
+                (() => {
+                  const status = statusByLabel.has(seg.speaker_label)
+                    ? statusByLabel.get(seg.speaker_label)
+                    : "predicted";
+                  return status ? <ProvenanceBadge status={status} /> : null;
+                })()}
               <button
                 className="copyLink"
                 onClick={() => copyLink(i)}
