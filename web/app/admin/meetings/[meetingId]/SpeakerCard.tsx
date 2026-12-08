@@ -3,15 +3,15 @@
 import { useEffect, useState } from "react";
 import {
   acceptSuggestion, clearLocalPerson, linkPolitician, markSpeaker, mergeCheck,
-  mergeSpeakers, searchLocalPeople, searchPoliticians, setLearn, setLocalPerson,
-  setName, unlinkPolitician,
+  mergeSpeakers, rejectSuggestion, searchLocalPeople, searchPoliticians, setLearn, setLocalPerson,
+  setName, unlinkPolitician, unrejectSuggestion,
 } from "@/lib/reviewQueries";
 import type {
   LocalPersonHit, PoliticianHit, ReviewSpeaker, SpeakerReview, SpeakerStatus,
 } from "@/lib/reviewTypes";
 import {
   acceptSuggestionFlow, clipStart, clipsToShow, labelChoiceText, learnVoiceChecked, mergeFlow,
-  shouldSearch, searchFailed, showLearnToggle, shownName, speakerChoiceText, statusChip,
+  shouldSearch, searchFailed, showLearnToggle, shownName, speakerChoiceText, statusChip, suggestionView,
 } from "@/lib/speakerCard";
 
 function fmt(sec: number): string {
@@ -91,7 +91,7 @@ export default function SpeakerCard({
     }
   }
 
-  const sug = speaker.suggestion;
+  const sug = suggestionView(speaker);
   const markValue = speaker.review?.speakerStatus ?? "";
 
   return (
@@ -114,7 +114,7 @@ export default function SpeakerCard({
         </div>
       )}
 
-      {sug && (
+      {sug && !sug.rejected && (
         <div className="speakerCardSuggestion">
           Suggested: {sug.name}{" "}
           <button
@@ -125,6 +125,25 @@ export default function SpeakerCard({
             ))}
           >
             Accept
+          </button>{" "}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => run(() => rejectSuggestion(meetingId, label))}
+          >
+            Reject
+          </button>
+        </div>
+      )}
+      {sug && sug.rejected && (
+        <div className="speakerCardSuggestion speakerCardMeta">
+          Suggestion rejected: {sug.name}{" "}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => run(() => unrejectSuggestion(meetingId, label))}
+          >
+            Undo
           </button>
         </div>
       )}

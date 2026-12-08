@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   acceptSuggestionFlow, clipStart, clipsToShow, mergeFlow, mergeNeedsConfirm,
   gateBlockedMessage, learnVoiceChecked, nextActionForApprove, pendingMergeText, searchFailed, shouldSearch,
-  showLearnToggle, speakerChoiceName, speakerChoiceText, statusChip,
+  showLearnToggle, speakerChoiceName, speakerChoiceText, statusChip, suggestionView,
 } from "./speakerCard";
 import type { ReviewSpeaker, SpeakerReview } from "./reviewTypes";
 
@@ -22,6 +22,31 @@ const review = (over: Partial<SpeakerReview> = {}): SpeakerReview => ({
   displayName: null, politicianId: null, politicianSlug: null, localSlug: null,
   learnVoice: false, acceptedSuggestion: false, proposedBy: null, proposedAt: null,
   approvedBy: null, approvedAt: null, ...over,
+});
+
+describe("suggestion line (Reject, #325 follow-up 05)", () => {
+  const sug = { name: "Jane Doe", source: "roster" };
+
+  it("no suggestion shows nothing", () => {
+    expect(suggestionView(speaker())).toBeNull();
+  });
+
+  it("an open suggestion shows with Accept / Reject", () => {
+    expect(suggestionView(speaker({ suggestion: sug }))).toEqual({ name: "Jane Doe", rejected: false });
+    // Older backend: the field is missing entirely.
+    expect(suggestionView(speaker({ suggestion: sug, review: review() }))).toEqual({ name: "Jane Doe", rejected: false });
+  });
+
+  it("is rejected only while the review holds that exact name", () => {
+    expect(suggestionView(speaker({ suggestion: sug, review: review({ rejectedSuggestion: "Jane Doe" }) })))
+      .toEqual({ name: "Jane Doe", rejected: true });
+    // A newer suggestion with a different name shows again.
+    expect(suggestionView(speaker({ suggestion: sug, review: review({ rejectedSuggestion: "John Roe" }) })))
+      .toEqual({ name: "Jane Doe", rejected: false });
+    // Undo clears it.
+    expect(suggestionView(speaker({ suggestion: sug, review: review({ rejectedSuggestion: null }) })))
+      .toEqual({ name: "Jane Doe", rejected: false });
+  });
 });
 
 describe("speaker card logic", () => {

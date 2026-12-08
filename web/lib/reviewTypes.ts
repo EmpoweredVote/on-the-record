@@ -14,6 +14,8 @@ export interface SpeakerReview {
   localSlug: string | null;
   learnVoice: boolean;
   acceptedSuggestion: boolean;
+  /** Suggested name a reviewer rejected; the suggestion is hidden while it equals this. Older backends omit it. */
+  rejectedSuggestion?: string | null;
   proposedBy: string | null;
   proposedAt: string | null;
   approvedBy: string | null;
