@@ -116,8 +116,8 @@ describe("speaker card logic", () => {
 });
 
 describe("learnVoiceChecked", () => {
-  it("is checked when no review row exists yet (the database default is true)", () => {
-    expect(learnVoiceChecked(speaker())).toBe(true);
+  it("is unchecked when no review row exists yet (learn voice is opt-in, on-the-record#325)", () => {
+    expect(learnVoiceChecked(speaker())).toBe(false);
   });
   it("follows the review row once one exists", () => {
     expect(learnVoiceChecked(speaker({ review: review({ learnVoice: false }) }))).toBe(false);
