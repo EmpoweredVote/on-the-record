@@ -35,7 +35,13 @@ describe("initAuth (shared Empowered Vote sign-in)", () => {
   });
 
   it("deletes the token the old password sign-in kept in sessionStorage", async () => {
-    sessionStorage.setItem("otr_admin_token", "old");
+    // Own storage: CI's Node has no global sessionStorage (newer Node does, so it passed locally).
+    const store = new Map<string, string>([["otr_admin_token", "old"]]);
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
     fetchMock.mockResolvedValueOnce(status(401));
     await initAuth();
     expect(LEGACY_TOKEN_KEYS).toContain("otr_admin_token");
