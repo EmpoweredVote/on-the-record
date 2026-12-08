@@ -101,7 +101,7 @@ export async function mergeFlow(
 
 export type ApproveNext =
   | { kind: "done"; notices: string[] }
-  | { kind: "confirmGate"; verdict: string | null }
+  | { kind: "confirmGate"; verdict: string | null; unreviewedLabels: string[] }
   | { kind: "duplicates"; groups: Record<string, string[]> }
   | { kind: "failed"; code: string };
 
@@ -112,7 +112,10 @@ export function nextActionForApprove(r: ApproveResult): ApproveNext {
     if (r.skippedMerges.length) notices.push(`Merges skipped: ${r.skippedMerges.join(", ")}`);
     return { kind: "done", notices };
   }
-  if (r.code === "GATE_BLOCKED") return { kind: "confirmGate", verdict: r.verdict };
+  if (r.code === "GATE_BLOCKED") {
+    const unreviewedLabels = Array.isArray(r.unreviewedLabels) ? r.unreviewedLabels : [];
+    return { kind: "confirmGate", verdict: r.verdict, unreviewedLabels };
+  }
   if (r.code === "DUPLICATE_NAMES" && r.groups && typeof r.groups === "object") {
     return { kind: "duplicates", groups: r.groups };
   }
@@ -122,3 +125,35 @@ export function nextActionForApprove(r: ApproveResult): ApproveNext {
 /** True when either of the two parallel name searches rejected. */
 export const searchFailed = (results: PromiseSettledResult<unknown>[]): boolean =>
   results.some((r) => r.status === "rejected");
+
+/** What the panel says when the quality check stops a publish, and what its override button says.
+ *  `review` = the check wants a person to look before the meeting goes public; ev-accounts lets it
+ *  publish once every speaker is reviewed. `failed` (or anything else) needs the override. */
+export function gateBlockedMessage(
+  verdict: string | null,
+  coverage: number | null,
+  unreviewedNames: string[],
+): { text: string; button: string } {
+  const pct = typeof coverage === "number" && Number.isFinite(coverage) ? Math.round(coverage * 100) : null;
+  if (verdict === "review") {
+    const found = pct === null
+      ? "The automatic check could not name enough of the speech"
+      : `The automatic check named only ${pct}% of the speech`;
+    const n = unreviewedNames.length;
+    const left = n === 0
+      ? "Review every speaker, then press Approve & publish again."
+      : `${n === 1 ? "1 speaker is" : `${n} speakers are`} not reviewed yet: ${unreviewedNames.join(", ")}. ` +
+        "Review them, then press Approve & publish again.";
+    return {
+      text: `${found}, so it asked for a person to check this meeting before it goes public. ${left}`,
+      button: "Publish now, without reviewing every speaker",
+    };
+  }
+  const why = verdict === "failed"
+    ? `The automatic check failed this meeting${pct === null ? "" : ` (it named only ${pct}% of the speech)`}.`
+    : `The automatic check did not clear this meeting (result: ${verdict ?? "unknown"}).`;
+  return {
+    text: `${why} It should not go public as it is.`,
+    button: "Publish anyway, despite the failed check",
+  };
+}

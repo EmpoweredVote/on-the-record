@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   acceptSuggestionFlow, clipStart, clipsToShow, mergeFlow, mergeNeedsConfirm,
-  learnVoiceChecked, nextActionForApprove, pendingMergeText, searchFailed, shouldSearch,
+  gateBlockedMessage, learnVoiceChecked, nextActionForApprove, pendingMergeText, searchFailed, shouldSearch,
   showLearnToggle, speakerChoiceName, speakerChoiceText, statusChip,
 } from "./speakerCard";
 import type { ReviewSpeaker, SpeakerReview } from "./reviewTypes";
@@ -92,8 +92,10 @@ describe("speaker card logic", () => {
     });
     expect(n.kind).toBe("done");
     expect(n.kind === "done" && n.notices.length).toBe(2);
-    expect(nextActionForApprove({ ok: false, code: "GATE_BLOCKED", verdict: "fail" }))
-      .toEqual({ kind: "confirmGate", verdict: "fail" });
+    expect(nextActionForApprove({ ok: false, code: "GATE_BLOCKED", verdict: "failed" }))
+      .toEqual({ kind: "confirmGate", verdict: "failed", unreviewedLabels: [] });
+    expect(nextActionForApprove({ ok: false, code: "GATE_BLOCKED", verdict: "review", unreviewedLabels: ["B", "C"] }))
+      .toEqual({ kind: "confirmGate", verdict: "review", unreviewedLabels: ["B", "C"] });
     expect(nextActionForApprove({ ok: false, code: "DUPLICATE_NAMES", groups: { Sam: ["A", "B"] } }))
       .toEqual({ kind: "duplicates", groups: { Sam: ["A", "B"] } });
   });
@@ -160,5 +162,37 @@ describe("speaker choice text (merge picker, mismatch confirm, pending list; on-
       .toBe("SPEAKER_01 — No name yet into SPEAKER_00 — Al Green");
     expect(pendingMergeText({ sourceLabel: "SPEAKER_09", targetLabel: "SPEAKER_00" }, speakers))
       .toBe("SPEAKER_09 into SPEAKER_00 — Al Green");
+  });
+});
+
+describe("gateBlockedMessage", () => {
+  it("review: says what the check found and who is left", () => {
+    const m = gateBlockedMessage("review", 0.5465, ["Jane Doe", "SPEAKER_07"]);
+    expect(m.text).toBe(
+      "The automatic check named only 55% of the speech, so it asked for a person to check this meeting " +
+      "before it goes public. 2 speakers are not reviewed yet: Jane Doe, SPEAKER_07. " +
+      "Review them, then press Approve & publish again.",
+    );
+    expect(m.button).toBe("Publish now, without reviewing every speaker");
+    expect(gateBlockedMessage("review", 0.5, ["A"]).text).toContain("1 speaker is not reviewed yet: A.");
+  });
+
+  it("review with no coverage or no names still reads as a sentence", () => {
+    const m = gateBlockedMessage("review", null, []);
+    expect(m.text).toBe(
+      "The automatic check could not name enough of the speech, so it asked for a person to check this " +
+      "meeting before it goes public. Review every speaker, then press Approve & publish again.",
+    );
+  });
+
+  it("failed and unknown verdicts need the override", () => {
+    expect(gateBlockedMessage("failed", 0.2, [])).toEqual({
+      text: "The automatic check failed this meeting (it named only 20% of the speech). It should not go public as it is.",
+      button: "Publish anyway, despite the failed check",
+    });
+    expect(gateBlockedMessage("failed", null, []).text).toBe(
+      "The automatic check failed this meeting. It should not go public as it is.",
+    );
+    expect(gateBlockedMessage(null, null, []).text).toContain("(result: unknown)");
   });
 });

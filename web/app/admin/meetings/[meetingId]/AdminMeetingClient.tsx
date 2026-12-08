@@ -11,7 +11,7 @@ import {
   promoteMeeting, archiveMeeting,
 } from "@/lib/adminQueries";
 import { approve, fetchReview } from "@/lib/reviewQueries";
-import { nextActionForApprove } from "@/lib/speakerCard";
+import { gateBlockedMessage, nextActionForApprove, shownName } from "@/lib/speakerCard";
 import type { ReviewPayload, SpeakerReview } from "@/lib/reviewTypes";
 import type { PlayerAdapter } from "@/app/meetings/[meetingId]/players/adapter";
 import SpeakerReviewPanel from "./SpeakerReviewPanel";
@@ -28,7 +28,7 @@ function Review({ id }: { id: string }) {
   const [review, setReview] = useState<ReviewPayload | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [notices, setNotices] = useState<string[]>([]);
-  const [gateVerdict, setGateVerdict] = useState<{ verdict: string | null; publish: boolean } | null>(null);
+  const [gateVerdict, setGateVerdict] = useState<{ verdict: string | null; unreviewedLabels: string[]; publish: boolean } | null>(null);
   const [duplicates, setDuplicates] = useState<Record<string, string[]> | null>(null);
   const playerRef = useRef<PlayerAdapter | null>(null);
   const pendingClip = useRef<number | null>(null);
@@ -87,7 +87,7 @@ function Review({ id }: { id: string }) {
     try {
       const next = nextActionForApprove(await approve(id, { publish, forceGate }));
       if (next.kind === "done") setNotices(["Approved.", ...next.notices]);
-      else if (next.kind === "confirmGate") setGateVerdict({ verdict: next.verdict, publish });
+      else if (next.kind === "confirmGate") setGateVerdict({ verdict: next.verdict, unreviewedLabels: next.unreviewedLabels, publish });
       else if (next.kind === "duplicates") setDuplicates(next.groups);
       else setNotices([`Could not approve: ${next.code}`]);
       if (next.kind === "done") await Promise.all([loadReview(), load()]);
@@ -157,13 +157,23 @@ function Review({ id }: { id: string }) {
     </>
   );
 
+  // Name each unreviewed speaker as the panel shows it (falls back to the raw label).
+  const gateMessage = gateVerdict && gateBlockedMessage(
+    gateVerdict.verdict,
+    review?.gate.coverage ?? null,
+    gateVerdict.unreviewedLabels.map((l) => {
+      const s = review?.speakers.find((x) => x.label === l);
+      return (s && shownName(s)) || l;
+    }),
+  );
+
   const notice = (
     <>
       {notices.map((n, i) => <p key={i} className="reviewNotice" role="status">{n}</p>)}
-      {gateVerdict && (
+      {gateMessage && (
         <div className="reviewNotice" role="alert">
-          <p>Quality check blocked publishing. Verdict: {gateVerdict.verdict ?? "unknown"}.</p>
-          <button disabled={busy} onClick={() => runApprove(gateVerdict.publish, true)}>Publish anyway</button>
+          <p>{gateMessage.text}</p>
+          <button disabled={busy} onClick={() => runApprove(gateVerdict!.publish, true)}>{gateMessage.button}</button>
         </div>
       )}
       {duplicates && (
