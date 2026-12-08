@@ -20,6 +20,8 @@ export interface SpeakerReview {
   proposedAt: string | null;
   approvedBy: string | null;
   approvedAt: string | null;
+  /** Sent by the speaker save routes (ev-accounts), not by GET: whether the row may learn a voice now. */
+  canLearnVoice?: boolean;
 }
 
 export interface PendingMerge {

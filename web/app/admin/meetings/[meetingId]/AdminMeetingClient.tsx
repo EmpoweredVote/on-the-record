@@ -11,7 +11,7 @@ import {
   promoteMeeting, archiveMeeting,
 } from "@/lib/adminQueries";
 import { approve, fetchReview } from "@/lib/reviewQueries";
-import { gateBlockedMessage, nextActionForApprove, shownName } from "@/lib/speakerCard";
+import { applySpeakerChange, gateBlockedMessage, nextActionForApprove, shownName } from "@/lib/speakerCard";
 import type { ReviewPayload, SpeakerReview } from "@/lib/reviewTypes";
 import type { PlayerAdapter } from "@/app/meetings/[meetingId]/players/adapter";
 import SpeakerReviewPanel from "./SpeakerReviewPanel";
@@ -60,7 +60,7 @@ function Review({ id }: { id: string }) {
   function onSpeakerChanged(r: SpeakerReview) {
     setReview((prev) => prev && {
       ...prev,
-      speakers: prev.speakers.map((s) => (s.label === r.label ? { ...s, review: r } : s)),
+      speakers: prev.speakers.map((s) => (s.label === r.label ? applySpeakerChange(s, r) : s)),
     });
   }
 

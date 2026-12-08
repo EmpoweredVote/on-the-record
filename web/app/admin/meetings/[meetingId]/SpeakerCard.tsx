@@ -11,7 +11,8 @@ import type {
 } from "@/lib/reviewTypes";
 import {
   acceptSuggestionFlow, clipStart, clipsToShow, labelChoiceText, learnVoiceChecked, mergeFlow,
-  shouldSearch, searchFailed, showLearnToggle, shownName, speakerChoiceText, statusChip, suggestionView,
+  linkText, shouldSearch, searchFailed, showLearnToggle, shownName, speakerChoiceText, statusChip, suggestionLinkText,
+  suggestionView,
 } from "@/lib/speakerCard";
 
 function fmt(sec: number): string {
@@ -92,6 +93,7 @@ export default function SpeakerCard({
   }
 
   const sug = suggestionView(speaker);
+  const link = linkText(speaker);
   const markValue = speaker.review?.speakerStatus ?? "";
 
   return (
@@ -103,6 +105,7 @@ export default function SpeakerCard({
       </div>
 
       <div className="speakerCardName">{name ?? <em>No name yet</em>}</div>
+      {link && <div className="speakerCardMeta">{link}</div>}
 
       {speaker.clips.length > 0 && (
         <div className="speakerCardClips">
@@ -117,6 +120,7 @@ export default function SpeakerCard({
       {sug && !sug.rejected && (
         <div className="speakerCardSuggestion">
           Suggested: {sug.name}{" "}
+          <span className="speakerCardMeta">({suggestionLinkText(speaker.suggestion!)})</span>{" "}
           <button
             type="button"
             disabled={busy}

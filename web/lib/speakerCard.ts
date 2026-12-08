@@ -168,3 +168,34 @@ export function gateBlockedMessage(
     button: "Publish anyway, despite the failed check",
   };
 }
+
+/** The speaker after a save: the new review row, and the learn switch re-decided from it when the
+ *  API says (an older API without the field keeps the value from page load). */
+export const applySpeakerChange = (s: ReviewSpeaker, r: SpeakerReview): ReviewSpeaker => ({
+  ...s,
+  review: r,
+  canLearnVoice: typeof r.canLearnVoice === "boolean" ? r.canLearnVoice : s.canLearnVoice,
+});
+
+/**
+ * What the shown name is tied to: a politician profile, a local person, or nothing (a typed name).
+ * The review row is authoritative once it exists (same rule as the API's canLearnVoice). Null when
+ * there is no name or the speaker is marked.
+ */
+export function linkText(s: ReviewSpeaker): string | null {
+  const r = s.review;
+  if (r?.speakerStatus) return null;
+  if (!shownName(s)) return null;
+  const politicianId = r ? r.politicianId : s.current.politicianId;
+  const localSlug = r ? r.localSlug : s.current.localSlug;
+  if (politicianId) return "Linked to a politician profile";
+  if (localSlug) return "Linked to a local person";
+  return "Name only, not linked to a profile";
+}
+
+/** The same, for a suggestion: what accepting it would link. */
+export function suggestionLinkText(sug: { politicianId?: string | null; localSlug?: string | null }): string {
+  if (sug.politicianId) return "politician profile";
+  if (sug.localSlug) return "local person";
+  return "name only";
+}
