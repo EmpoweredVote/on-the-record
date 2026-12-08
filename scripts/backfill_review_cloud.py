@@ -130,7 +130,8 @@ def _seed(cur, meeting_uuid, label, status, ident) -> bool:
 
     learn_voice is always FALSE: these identities were already enrolled (or not) by
     the local pipeline, so a first --enroll-approved must not re-learn them all.
-    Web-made proposals keep the column default (true).
+    Web-made proposals start FALSE too (ev-accounts CA_0580, #325): a reviewer ticks
+    "Learn this voice" to turn it on.
     """
     cur.execute(
         """
