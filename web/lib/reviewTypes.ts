@@ -78,7 +78,8 @@ export type ApproveResult =
       skippedMerges: string[];
       unappliedLabels: string[];
     }
-  | { ok: false; code: "GATE_BLOCKED"; verdict: string | null }
+  // unreviewedLabels: speakers with no approved review (filled for a 'review' verdict; older backends omit it).
+  | { ok: false; code: "GATE_BLOCKED"; verdict: string | null; unreviewedLabels?: string[] }
   | { ok: false; code: "DUPLICATE_NAMES"; groups: Record<string, string[]> };
 
 export interface PoliticianHit {
