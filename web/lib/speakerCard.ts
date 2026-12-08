@@ -21,8 +21,8 @@ export function statusChip(s: ReviewSpeaker): string {
   return "proposed";
 }
 
-/** "Learn this voice" state: a speaker with no review row yet gets the database default (true). */
-export const learnVoiceChecked = (s: ReviewSpeaker): boolean => s.review?.learnVoice ?? true;
+/** "Learn this voice" state: off until someone ticks it, so a speaker with no review row is unchecked (#325). */
+export const learnVoiceChecked = (s: ReviewSpeaker): boolean => s.review?.learnVoice ?? false;
 
 /** Name to show: the reviewer's pick if there is one, else what the transcript already has. */
 export const shownName = (s: ReviewSpeaker): string | null =>
