@@ -80,6 +80,17 @@ export async function acceptSuggestionFlow(
   onChanged(await api.acceptSuggestion(meetingId, label));
 }
 
+/**
+ * What the suggestion line shows: nothing, the open suggestion (Accept / Reject), or a rejected one
+ * (Undo). Rejected while the review row holds that exact name, so a new suggestion shows again.
+ * Same rule as the API's accept-all (ev-accounts adminMeetingReview.ts isRejected).
+ */
+export function suggestionView(s: ReviewSpeaker): { name: string; rejected: boolean } | null {
+  if (!s.suggestion) return null;
+  const rejected = (s.review?.rejectedSuggestion ?? null) === s.suggestion.name;
+  return { name: s.suggestion.name, rejected };
+}
+
 /** Runs the voice check first; a mismatch needs the reviewer's confirm. Returns null if declined. */
 export async function mergeFlow(
   api: {

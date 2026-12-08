@@ -67,6 +67,12 @@ export const setLearn = (id: string, label: string, learn: boolean) =>
 export const acceptSuggestion = (id: string, label: string) =>
   postJson<SpeakerReview>(`${speakerBase(id, label)}/accept-suggestion`);
 
+export const rejectSuggestion = (id: string, label: string) =>
+  postJson<SpeakerReview>(`${speakerBase(id, label)}/reject-suggestion`);
+
+export const unrejectSuggestion = (id: string, label: string) =>
+  postJson<SpeakerReview>(`${speakerBase(id, label)}/unreject-suggestion`);
+
 export const acceptAllSuggestions = (id: string) =>
   postJson<{ accepted: string[] }>(`${base(id)}/accept-suggestions`);
 

@@ -5,7 +5,7 @@ vi.mock("./adminAuth", () => ({ authedFetch: (...a: unknown[]) => authedFetchMoc
 
 import {
   fetchReview, setName, approve, mergeSpeakers, markSpeaker, mergeCheck,
-  searchPoliticians, acceptAllSuggestions, linkPolitician,
+  searchPoliticians, acceptAllSuggestions, linkPolitician, rejectSuggestion, unrejectSuggestion,
 } from "./reviewQueries";
 
 const reply = (status: number, body: unknown) => ({
@@ -75,6 +75,16 @@ describe("reviewQueries", () => {
     authedFetchMock.mockResolvedValueOnce(reply(200, { similarity: 0.9, verdict: "match", blocked: false }));
     await mergeCheck("m1", "A", "B C");
     expect(authedFetchMock).toHaveBeenCalledWith("/api/admin/meetings/m1/review/merge-check?source=A&target=B%20C");
+  });
+
+  it("rejectSuggestion / unrejectSuggestion post to the speaker's routes", async () => {
+    authedFetchMock.mockResolvedValueOnce(reply(200, { label: "S 1", rejectedSuggestion: "Jane" }));
+    await expect(rejectSuggestion("m1", "S 1")).resolves.toMatchObject({ rejectedSuggestion: "Jane" });
+    expect(authedFetchMock.mock.calls[0][0]).toBe("/api/admin/meetings/m1/review/speakers/S%201/reject-suggestion");
+    expect(authedFetchMock.mock.calls[0][1].method).toBe("POST");
+    authedFetchMock.mockResolvedValueOnce(reply(200, { label: "S 1", rejectedSuggestion: null }));
+    await unrejectSuggestion("m1", "S 1");
+    expect(authedFetchMock.mock.calls[1][0]).toBe("/api/admin/meetings/m1/review/speakers/S%201/unreject-suggestion");
   });
 
   it("acceptAllSuggestions returns the accepted labels", async () => {
