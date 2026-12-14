@@ -16,17 +16,17 @@
     "@empoweredvote/ev-ui": "^0.22.0",
     "@floating-ui/react": "^0.27.20",
     "@react-spring/web": "^10.1.2",
-    "hls.js": "^1.7.4",
-    "next": "16.5.0",
+    "hls.js": "^1.7.5",
+    "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.5.0",
+    "eslint-config-next": "16.5.1",
     "typescript": "^5",
     "vitest": "^5.1.2"
   }
