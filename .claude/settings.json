@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "empoweredvote": {
+      "source": {
+        "source": "github",
+        "repo": "EmpoweredVote/ev-ui"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "ev-primer@empoweredvote": true,
+    "ev-designer@empoweredvote": true
+  }
+}
